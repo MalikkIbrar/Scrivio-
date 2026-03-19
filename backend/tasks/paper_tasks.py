@@ -1,0 +1,129 @@
+import asyncio
+import json
+from datetime import datetime
+from backend.tasks.celery_app import celery_app
+from backend.config import settings
+from backend.utils.logger import get_logger
+
+logger = get_logger(__name__)
+
+PROGRESS_MAP = {
+    "orchestrator": 10,
+    "researcher": 25,
+    "outline_planner": 35,
+    "writer": 60,
+    "graph_placer": 70,
+    "reviewer": 80,
+    "humanizer": 95,
+}
+
+AGENT_MESSAGES = {
+    "orchestrator": "Setting up paper parameters...",
+    "researcher": "Searching academic databases...",
+    "outline_planner": "Planning paper structure...",
+    "writer": "Writing paper sections...",
+    "graph_placer": "Placing figures...",
+    "reviewer": "Reviewing quality...",
+    "humanizer": "Finalizing paper...",
+}
+
+
+def _publish(paper_id: str, event: str, agent: str, progress: int, message: str = ""):
+    import redis as redis_lib
+    r = redis_lib.from_url(settings.REDIS_URL)
+    payload = json.dumps({
+        "event": event,
+        "data": {"agent": agent, "progress": progress, "message": message},
+    })
+    r.rpush(f"paper:{paper_id}:events", payload)
+    r.expire(f"paper:{paper_id}:events", 3600)
+
+
+async def _run_pipeline(paper_id: str, initial_state_dict: dict, publish_fn) -> dict:
+    from backend.graph.pipeline import compiled_pipeline
+
+    # Publish initial progress
+    publish_fn(paper_id, "agent_update", "orchestrator", 5, "Starting pipeline...")
+
+    # Run the full pipeline
+    final_state = await compiled_pipeline.ainvoke(initial_state_dict)
+
+    # Publish final agent progress
+    agent = final_state.get("agent_status", "humanizer")
+    # Clean up error suffix if present
+    agent_clean = agent.replace("_error", "")
+    progress = PROGRESS_MAP.get(agent_clean, 95)
+    publish_fn(paper_id, "agent_update", agent_clean, progress, AGENT_MESSAGES.get(agent_clean, "Processing..."))
+
+    return final_state
+
+
+@celery_app.task(bind=True, max_retries=0, name="tasks.generate_paper")
+def generate_paper_task(self, paper_id: str, initial_state_dict: dict):
+    import redis as redis_lib
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from backend.models.db_models import Paper, User
+
+    # Publish start
+    _publish(paper_id, "agent_update", "orchestrator", 5, "Starting pipeline...")
+
+    try:
+        # Run async pipeline in sync context
+        final_state = asyncio.run(_run_pipeline(paper_id, initial_state_dict, _publish))
+
+        # Build sections from draft_sections
+        draft_sections = final_state.get("draft_sections", [])
+        sections = [{"title": s.get("title", ""), "content": s.get("content", "")} for s in draft_sections]
+
+        result_json = {
+            "final_paper": final_state.get("final_paper", ""),
+            "citations": final_state.get("citations", []),
+            "figures": final_state.get("figures", []),
+            "sections": sections,
+            "errors": final_state.get("errors", []),
+            "revision_count": final_state.get("revision_count", 0),
+            "topic": final_state.get("topic", initial_state_dict.get("topic", "")),
+        }
+
+        word_count = len(final_state.get("final_paper", "").split())
+
+        # Update DB using sync SQLAlchemy
+        sync_url = settings.DATABASE_URL.replace("sqlite+aiosqlite", "sqlite")
+        engine = create_engine(sync_url)
+        Session = sessionmaker(engine)
+        with Session() as db:
+            paper = db.query(Paper).filter(Paper.id == paper_id).first()
+            if paper:
+                paper.status = "complete"
+                paper.result_json = result_json
+                paper.word_count = word_count
+                paper.completed_at = datetime.utcnow()
+                paper.revision_count = final_state.get("revision_count", 0)
+                db.commit()
+
+        _publish(paper_id, "complete", "humanizer", 100, f"Paper complete — {word_count} words")
+        logger.info("paper_complete", paper_id=paper_id, word_count=word_count)
+
+    except Exception as e:
+        logger.error("paper_task_failed", paper_id=paper_id, error=str(e))
+        _publish(paper_id, "error", "pipeline", 0, f"Pipeline failed: {str(e)}")
+
+        # Update DB to failed + refund credit
+        try:
+            sync_url = settings.DATABASE_URL.replace("sqlite+aiosqlite", "sqlite")
+            engine = create_engine(sync_url)
+            Session = sessionmaker(engine)
+            with Session() as db:
+                paper = db.query(Paper).filter(Paper.id == paper_id).first()
+                if paper:
+                    paper.status = "failed"
+                    paper.error_message = str(e)
+                    db.commit()
+                    # Refund credit
+                    user = db.query(User).filter(User.id == paper.user_id).first()
+                    if user:
+                        user.credits_remaining += 1
+                        db.commit()
+        except Exception as db_err:
+            logger.error("db_update_failed", error=str(db_err))

@@ -1,0 +1,58 @@
+# Environment — never commit real keys
+.env
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+.Python
+*.egg-info/
+dist/
+build/
+*.egg
+.eggs/
+
+# Virtual environments
+venv/
+env/
+.venv/
+rp_venv/
+
+# pytest / coverage
+.pytest_cache/
+.coverage
+htmlcov/
+*.xml
+
+# Database files (local data)
+data/researchpilot.db
+data/test_researchpilot.db
+data/uploads/
+
+# Logs
+*.log
+/tmp/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Node / frontend build artifacts
+frontend/node_modules/
+frontend/dist/
+frontend/.next/
+frontend/build/
+
+# Kiro specs (local workspace tooling)
+researchpilot_kiro/
+
+# Export test files
+paper_test.*
