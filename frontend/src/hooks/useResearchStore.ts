@@ -1,7 +1,10 @@
 import { useState, useCallback, useEffect, useRef } from "react";
 import { useWebSocket, type ConnectionStatus, type WsAgentStatusMsg, type WsChatMsg, type WsPipelineCompleteMsg, type WsErrorMsg } from "./useWebSocket";
 import { researchApi } from "@/lib/researchApi";
+import { api } from "@/api/client";
 import { toast } from "@/hooks/use-toast";
+
+const DEFAULT_BACKEND_URL = (import.meta.env.VITE_API_URL as string) || "http://localhost:8000";
 
 export type AgentStatus = "idle" | "running" | "error" | "complete" | "pending";
 
@@ -44,16 +47,9 @@ const DEFAULT_AGENTS: AgentState[] = [
 ];
 
 const DEFAULT_API_KEYS: ApiKeyConfig[] = [
-  { id: "brain-llm", label: "Brain LLM API Key", description: "Primary LLM for the orchestrator (OpenAI, Anthropic, etc.)", agentGroup: "brain", provider: "OpenAI", value: "", isSet: false },
-  { id: "brain-model", label: "Brain Model Name", description: "Model identifier (e.g., gpt-4o, claude-3.5-sonnet)", agentGroup: "brain", provider: "Model", value: "", isSet: false },
-  { id: "worker-llm", label: "Worker LLM API Key", description: "LLM for worker agents (can be cheaper model)", agentGroup: "worker", provider: "OpenAI", value: "", isSet: false },
-  { id: "worker-model", label: "Worker Model Name", description: "Worker model identifier", agentGroup: "worker", provider: "Model", value: "", isSet: false },
-  { id: "embedding", label: "Embedding API Key", description: "For vectorizing document chunks (OpenAI, Cohere)", agentGroup: "worker", provider: "OpenAI", value: "", isSet: false },
-  { id: "embedding-model", label: "Embedding Model", description: "Embedding model (e.g., text-embedding-3-small)", agentGroup: "worker", provider: "Model", value: "", isSet: false },
-  { id: "qdrant-url", label: "Qdrant URL", description: "Vector database endpoint", agentGroup: "worker", provider: "Qdrant", value: "", isSet: false },
-  { id: "qdrant-key", label: "Qdrant API Key", description: "Vector database authentication", agentGroup: "worker", provider: "Qdrant", value: "", isSet: false },
-  { id: "e2b-key", label: "E2B API Key", description: "Sandbox for Python code execution", agentGroup: "worker", provider: "E2B", value: "", isSet: false },
-  { id: "backend-url", label: "Backend URL", description: "Your Python backend endpoint (FastAPI/Flask)", agentGroup: "brain", provider: "Backend", value: "", isSet: false },
+  { id: "backend-url", label: "Backend URL", description: "FastAPI backend endpoint", agentGroup: "brain", provider: "Backend", value: DEFAULT_BACKEND_URL, isSet: true },
+  { id: "groq-key", label: "Groq API Key", description: "Used by Researcher, Outline Planner, Graph Placer (llama-3.3-70b)", agentGroup: "brain", provider: "Groq", value: "", isSet: false },
+  { id: "deepseek-key", label: "DeepSeek API Key", description: "Used by Writer (standard/publication_ready), Reviewer, Humanizer", agentGroup: "worker", provider: "DeepSeek", value: "", isSet: false },
 ];
 
 export function useResearchStore() {
@@ -62,10 +58,26 @@ export function useResearchStore() {
     { id: "1", role: "system", content: "Research Agent System initialized. Configure your API keys in Settings, then start a research session.", timestamp: new Date() },
   ]);
   const [apiKeys, setApiKeys] = useState<ApiKeyConfig[]>(() => {
+    const STORE_VERSION = "v2"; // bump this to reset stale localStorage
     const saved = localStorage.getItem("research-api-keys");
-    if (saved) {
-      try { return JSON.parse(saved); } catch { return DEFAULT_API_KEYS; }
+    const savedVersion = localStorage.getItem("research-api-keys-version");
+    if (saved && savedVersion === STORE_VERSION) {
+      try {
+        const parsed: ApiKeyConfig[] = JSON.parse(saved);
+        return DEFAULT_API_KEYS.map(def => {
+          const found = parsed.find(p => p.id === def.id);
+          if (found) {
+            if (def.id === "backend-url" && !found.value) {
+              return { ...def, value: DEFAULT_BACKEND_URL, isSet: true };
+            }
+            return { ...def, value: found.value, isSet: found.isSet };
+          }
+          return def;
+        });
+      } catch { return DEFAULT_API_KEYS; }
     }
+    // First run or version mismatch — use defaults and save version
+    localStorage.setItem("research-api-keys-version", STORE_VERSION);
     return DEFAULT_API_KEYS;
   });
   const [isProcessing, setIsProcessing] = useState(false);
@@ -74,6 +86,14 @@ export function useResearchStore() {
 
   const addMessage = useCallback((msg: Omit<ChatMessage, "id" | "timestamp">) => {
     setMessages(prev => [...prev, { ...msg, id: Date.now().toString() + Math.random(), timestamp: new Date() }]);
+  }, []);
+
+  // Auto-connect to backend on mount
+  useEffect(() => {
+    api.healthCheck()
+      .then(() => setConnectionStatus("connected"))
+      .catch(() => setConnectionStatus("disconnected"));
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // ---- WebSocket handlers ----
@@ -149,6 +169,7 @@ export function useResearchStore() {
     setApiKeys(prev => {
       const next = prev.map(k => k.id === id ? { ...k, value, isSet: value.length > 0 } : k);
       localStorage.setItem("research-api-keys", JSON.stringify(next));
+      localStorage.setItem("research-api-keys-version", "v2");
       return next;
     });
   }, []);
@@ -160,17 +181,20 @@ export function useResearchStore() {
     }
     researchApi.setBaseUrl(backendUrl);
     try {
-      await researchApi.healthCheck();
-      ws.connect(backendUrl);
+      await api.healthCheck();
+      setConnectionStatus("connected");
+      addMessage({ role: "system", content: `🟢 Connected to backend at \`${backendUrl}\`. Ready to generate papers.` });
       toast({ title: "Connected", description: "Successfully connected to backend." });
     } catch (e) {
+      setConnectionStatus("error");
       toast({ title: "Connection Failed", description: e instanceof Error ? e.message : "Could not reach backend", variant: "destructive" });
       addMessage({ role: "system", content: `🔴 Cannot reach backend at \`${backendUrl}\`. Ensure your FastAPI server is running.` });
     }
-  }, [backendUrl, ws, addMessage]);
+  }, [backendUrl, addMessage]);
 
   const disconnectBackend = useCallback(() => {
     ws.disconnect();
+    setConnectionStatus("disconnected");
     setAgents(DEFAULT_AGENTS);
     addMessage({ role: "system", content: "⚪ Disconnected from backend." });
   }, [ws, addMessage]);
@@ -208,25 +232,59 @@ export function useResearchStore() {
       return;
     }
 
-    if (ws.status !== "connected") {
-      // Try REST fallback: start a session
-      researchApi.startResearch(content).then(({ sessionId }) => {
-        ws.connect(backendUrl, sessionId);
-        addMessage({ role: "system", content: `Session \`${sessionId}\` started. Connecting WebSocket...` });
-      }).catch(e => {
-        addMessage({ role: "system", content: `❌ Failed to start session: ${e instanceof Error ? e.message : "Unknown error"}` });
-        setIsProcessing(false);
+    // Use the REST API to create a paper and stream progress
+    api.createPaper({
+      topic: content,
+      paper_type: "research_paper",
+      citation_style: "apa",
+      quality_level: "standard",
+    }).then(({ paper_id, estimated_minutes }) => {
+      addMessage({
+        role: "brain",
+        content: `✅ **Research started!** Paper ID: \`${paper_id}\`\nEstimated time: ~${estimated_minutes} minutes.\n\nAgents are now working. Check the **History** page to track progress and view results when complete.`,
+        agentSource: "Brain",
       });
-      return;
-    }
 
-    // Send via WebSocket
-    const sent = ws.send({ type: "user_message", content });
-    if (!sent) {
-      addMessage({ role: "system", content: "❌ Failed to send message. WebSocket not ready." });
+      // Stream SSE progress updates → update agent cards
+      api.streamPaperStatus(
+        paper_id,
+        (data) => {
+          const agentMap: Record<string, string> = {
+            orchestrator: "brain",
+            researcher: "web-searcher",
+            outline_planner: "rag-retrieval",
+            writer: "writer",
+            graph_placer: "data-scientist",
+            reviewer: "reviewer",
+            humanizer: "pdf-parser",
+          };
+          const agentId = agentMap[data.agent] || data.agent;
+          setAgents(prev => prev.map(a =>
+            a.id === agentId
+              ? { ...a, status: "running", lastMessage: data.message, progress: data.progress }
+              : a
+          ));
+        },
+        (err) => {
+          addMessage({ role: "system", content: `❌ Pipeline error: ${err.message}` });
+          setIsProcessing(false);
+          setAgents(DEFAULT_AGENTS);
+        },
+        (data) => {
+          addMessage({
+            role: "brain",
+            content: `🎉 **Paper complete!** ${data.message}\n\nGo to **History** to view and export your paper.`,
+            agentSource: "Brain",
+          });
+          setIsProcessing(false);
+          setTimeout(() => setAgents(DEFAULT_AGENTS), 2000);
+        },
+      );
+    }).catch(e => {
+      addMessage({ role: "system", content: `❌ Failed to start research: ${e instanceof Error ? e.message : "Unknown error"}` });
       setIsProcessing(false);
-    }
-  }, [backendUrl, ws, addMessage]);
+    });
+  }, [backendUrl, addMessage]);
 
   return {
     agents,

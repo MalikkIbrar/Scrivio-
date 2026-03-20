@@ -86,7 +86,7 @@ export default function SettingsPage() {
         <div className="flex items-center gap-3">
           <ConnectionBadge status={connectionStatus} sessionId={sessionId} />
           <span className="text-xs text-muted-foreground">
-            {connectionStatus === "connected" ? "WebSocket active" : "Not connected to backend"}
+            {connectionStatus === "connected" ? `Backend: ${apiKeys.find(k => k.id === "backend-url")?.value || ""}` : "Not connected to backend"}
           </span>
         </div>
         <div className="flex gap-2">
