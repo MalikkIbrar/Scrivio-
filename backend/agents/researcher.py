@@ -6,7 +6,7 @@ from backend.graph.state import PaperState
 from backend.utils.logger import get_logger
 from backend.services.semantic_scholar import search_semantic_scholar
 from backend.services.arxiv_service import search_arxiv
-from backend.services.crossref_service import search_crossref
+from backend.services.crossref_service import search_crossref, enrich_dois
 from backend.services.pubmed_service import search_pubmed
 from backend.services.crawl_service import crawl_url
 from backend.config import settings
@@ -83,6 +83,9 @@ async def run_researcher(state: PaperState) -> dict:
 
         # Deduplicate and keep top 10
         unique_sources = _deduplicate(all_sources)[:10]
+
+        # Enrich any citations missing DOIs via CrossRef title lookup
+        unique_sources = await enrich_dois(unique_sources)
 
         errors = list(state.get("errors", []))
         if len(unique_sources) < 4:
