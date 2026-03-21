@@ -29,6 +29,7 @@ class Paper(Base):
     id: Mapped[str] = mapped_column(String, primary_key=True, default=new_uuid)
     user_id: Mapped[str] = mapped_column(String, ForeignKey("users.id"))
     topic: Mapped[str] = mapped_column(String)
+    name: Mapped[str] = mapped_column(String, default="Untitled Paper")
     paper_type: Mapped[str] = mapped_column(String)
     citation_style: Mapped[str] = mapped_column(String, default="apa")
     quality_level: Mapped[str] = mapped_column(String, default="standard")

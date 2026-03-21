@@ -82,14 +82,28 @@ const DEMO_CITATIONS: Citation[] = [
 export default function OutputPage() {
   const { sessionId } = useParams();
   const navigate = useNavigate();
-  const { lastResult } = useResearchStore();
+  const { lastResult, currentPaper } = useResearchStore();
   const [activeTab, setActiveTab] = useState<"paper" | "citations" | "graphs">("paper");
   const [copied, setCopied] = useState(false);
 
+  // Map live API result to display format
+  const liveSections: Section[] | null = currentPaper?.sections
+    ? currentPaper.sections.map(s => ({ title: s.title, content: s.content }))
+    : lastResult?.sections ?? null;
+
+  const liveCitations: Citation[] | null = currentPaper?.citations
+    ? currentPaper.citations.map((c, i) => ({
+        id: String(i + 1),
+        text: `${(c as Record<string, unknown>).authors ? (c as { authors: string[] }).authors.slice(0, 2).join(", ") : ""} (${(c as { year?: string }).year ?? ""}). ${(c as { title?: string }).title ?? ""}.`,
+        source: (c as { doi?: string; url?: string }).doi || (c as { url?: string }).url || "",
+      }))
+    : lastResult?.citations?.map((c, i) => ({ id: String(i + 1), text: c.text, source: c.source, page: c.page })) ?? null;
+
   // Use live result if available, else demo
-  const sections = lastResult?.sections ?? DEMO_SECTIONS;
-  const citations = lastResult?.citations ?? DEMO_CITATIONS;
-  const graphs = lastResult?.graphs ?? [];
+  const sections = liveSections ?? DEMO_SECTIONS;
+  const citations = liveCitations ?? DEMO_CITATIONS;
+  const graphs = currentPaper?.figures?.map(f => f.filename) ?? lastResult?.graphs ?? [];
+  const paperName = currentPaper?.name ?? (sessionId ? `Session ${sessionId}` : "Latest result");
 
   const fullMarkdown = sections.map(s => `## ${s.title}\n\n${s.content}`).join("\n\n---\n\n");
 
@@ -138,7 +152,7 @@ export default function OutputPage() {
           <div>
             <h1 className="font-display text-2xl font-bold text-foreground">Research Output</h1>
             <p className="text-xs text-muted-foreground font-mono mt-0.5">
-              {sessionId ? `Session ${sessionId}` : "Latest result"} · {sections.length} sections · {citations.length} citations
+              {paperName} · {sections.length} sections · {citations.length} citations
             </p>
           </div>
         </div>

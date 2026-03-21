@@ -29,6 +29,7 @@ export interface PaperCreateRequest {
 
 export interface PaperCreateResponse {
   paper_id: string;
+  name: string;
   status: string;
   stream_url: string;
   estimated_minutes: number;
@@ -42,6 +43,7 @@ export interface SSEEventData {
 
 export interface PaperResult {
   paper_id: string;
+  name?: string;
   status: string;
   word_count?: number;
   final_paper?: string;
@@ -87,31 +89,59 @@ export const api = {
     onComplete: (data: SSEEventData) => void,
   ): (() => void) => {
     const url = `${API_BASE}/api/v1/papers/${paperId}/stream`;
-    const es = new EventSource(url);
+    const controller = new AbortController();
 
-    es.onmessage = (e) => {
+    (async () => {
       try {
-        const parsed = JSON.parse(e.data) as { event: string; data: SSEEventData };
-        if (parsed.event === "complete") {
-          onComplete(parsed.data);
-          es.close();
-        } else if (parsed.event === "error") {
-          onError(parsed.data as unknown as { message: string });
-          es.close();
-        } else {
-          onEvent(parsed.data);
+        const res = await fetch(url, {
+          headers: authHeader(),
+          signal: controller.signal,
+        });
+        if (!res.ok || !res.body) {
+          onError({ message: `Stream failed: HTTP ${res.status}` });
+          return;
         }
-      } catch {
-        // ignore parse errors
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          // SSE lines end with \n\n
+          const parts = buffer.split("\n\n");
+          buffer = parts.pop() ?? "";
+          for (const part of parts) {
+            const line = part.trim();
+            if (!line || line.startsWith(":")) continue; // heartbeat/comment
+            const dataLine = line.startsWith("data: ") ? line.slice(6) : line;
+            try {
+              const parsed = JSON.parse(dataLine) as { event: string; data: SSEEventData };
+              if (parsed.event === "complete") {
+                onComplete(parsed.data);
+                controller.abort();
+                return;
+              } else if (parsed.event === "error") {
+                onError(parsed.data as unknown as { message: string });
+                controller.abort();
+                return;
+              } else {
+                onEvent(parsed.data);
+              }
+            } catch {
+              // ignore malformed lines
+            }
+          }
+        }
+      } catch (err) {
+        if ((err as Error).name !== "AbortError") {
+          onError({ message: (err as Error).message || "Stream connection lost" });
+        }
       }
-    };
+    })();
 
-    es.onerror = () => {
-      onError({ message: "Connection lost. Please refresh." });
-      es.close();
-    };
-
-    return () => es.close();
+    return () => controller.abort();
   },
 
   getPaper: (paperId: string): Promise<PaperResult> =>
@@ -124,7 +154,7 @@ export const api = {
       method: "POST",
       headers: { "Content-Type": "application/json", ...authHeader() },
       body: JSON.stringify({ section_title: sectionTitle, instructions }),
-    }).then(handleResponse),
+    }).then(handleResponse<{ section_title: string; content: string }>),
 
   exportPaper: async (paperId: string, format: "docx" | "pdf" | "latex" | "markdown"): Promise<void> => {
     const res = await fetch(`${API_BASE}/api/v1/papers/${paperId}/export/${format}`, {
@@ -170,15 +200,15 @@ export const api = {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ email, password }),
-    }).then(handleResponse),
+    }).then(handleResponse<{ token: string; user_id: string }>),
 
   login: (email: string, password: string): Promise<{ token: string; user_id: string }> =>
     fetch(`${API_BASE}/api/v1/users/login`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ email, password }),
-    }).then(handleResponse),
+    }).then(handleResponse<{ token: string; user_id: string }>),
 
   healthCheck: (): Promise<{ status: string; version: string }> =>
-    fetch(`${API_BASE}/api/v1/health`).then(handleResponse),
+    fetch(`${API_BASE}/api/v1/health`).then(handleResponse<{ status: string; version: string }>),
 };

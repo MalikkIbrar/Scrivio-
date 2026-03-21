@@ -20,6 +20,16 @@ from backend.tasks.paper_tasks import generate_paper_task
 router = APIRouter(prefix="/papers")
 
 
+def generate_paper_name(topic: str) -> str:
+    """Generate a human-readable paper name from the topic."""
+    words = topic.strip().split()
+    name_words = [w.capitalize() for w in words[:7]]
+    name = " ".join(name_words)
+    if len(words) > 7:
+        name += "..."
+    return name
+
+
 @router.post("/create", response_model=PaperCreateResponse)
 async def create_paper(
     req: PaperCreateRequest,
@@ -36,6 +46,7 @@ async def create_paper(
         id=paper_id,
         user_id=user.id,
         topic=req.topic,
+        name=generate_paper_name(req.topic),
         paper_type=req.paper_type,
         citation_style=req.citation_style,
         quality_level=req.quality_level,
@@ -87,6 +98,7 @@ async def create_paper(
 
     return PaperCreateResponse(
         paper_id=paper_id,
+        name=generate_paper_name(req.topic),
         status="queued",
         stream_url=f"/api/v1/papers/{paper_id}/stream",
         estimated_minutes=estimated,
@@ -118,6 +130,7 @@ async def get_paper(
     if paper.status != "complete":
         return PaperStatusResponse(
             paper_id=paper_id,
+            name=paper.name,
             status=paper.status,
             agent_status=None,
             word_count=paper.word_count,
@@ -126,6 +139,7 @@ async def get_paper(
     rj = paper.result_json or {}
     return PaperResultResponse(
         paper_id=paper_id,
+        name=paper.name,
         status=paper.status,
         word_count=paper.word_count,
         final_paper=rj.get("final_paper", ""),

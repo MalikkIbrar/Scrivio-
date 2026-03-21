@@ -1,7 +1,7 @@
 import { useState, useCallback, useEffect, useRef } from "react";
 import { useWebSocket, type ConnectionStatus, type WsAgentStatusMsg, type WsChatMsg, type WsPipelineCompleteMsg, type WsErrorMsg } from "./useWebSocket";
 import { researchApi } from "@/lib/researchApi";
-import { api } from "@/api/client";
+import { api, type PaperResult } from "@/api/client";
 import { toast } from "@/hooks/use-toast";
 
 const DEFAULT_BACKEND_URL = (import.meta.env.VITE_API_URL as string) || "http://localhost:8000";
@@ -83,6 +83,7 @@ export function useResearchStore() {
   const [isProcessing, setIsProcessing] = useState(false);
   const [connectionStatus, setConnectionStatus] = useState<ConnectionStatus>("disconnected");
   const [lastResult, setLastResult] = useState<WsPipelineCompleteMsg["result"] | null>(null);
+  const [currentPaper, setCurrentPaper] = useState<PaperResult | null>(null);
 
   const addMessage = useCallback((msg: Omit<ChatMessage, "id" | "timestamp">) => {
     setMessages(prev => [...prev, { ...msg, id: Date.now().toString() + Math.random(), timestamp: new Date() }]);
@@ -238,10 +239,10 @@ export function useResearchStore() {
       paper_type: "research_paper",
       citation_style: "apa",
       quality_level: "standard",
-    }).then(({ paper_id, estimated_minutes }) => {
+    }).then(({ paper_id, name: paper_name, estimated_minutes }) => {
       addMessage({
         role: "brain",
-        content: `✅ **Research started!** Paper ID: \`${paper_id}\`\nEstimated time: ~${estimated_minutes} minutes.\n\nAgents are now working. Check the **History** page to track progress and view results when complete.`,
+        content: `✅ **Research started!** "${paper_name}"\nEstimated time: ~${estimated_minutes} minutes.\n\nAgents are now working — watch the pipeline update in real time.`,
         agentSource: "Brain",
       });
 
@@ -271,10 +272,20 @@ export function useResearchStore() {
           setAgents(DEFAULT_AGENTS);
         },
         (data) => {
-          addMessage({
-            role: "brain",
-            content: `🎉 **Paper complete!** ${data.message}\n\nGo to **History** to view and export your paper.`,
-            agentSource: "Brain",
+          // Fetch the full paper result and store it
+          api.getPaper(paper_id).then(paper => {
+            setCurrentPaper(paper);
+            addMessage({
+              role: "brain",
+              content: `🎉 **Paper complete!** "${paper.name || paper_name}" — ${paper.word_count?.toLocaleString() ?? data.message.match(/\d+/)?.[0] ?? "?"} words, ${paper.citations?.length ?? 0} citations.\n\nView your paper in the **Output** tab or go to [History](/history).`,
+              agentSource: "Brain",
+            });
+          }).catch(() => {
+            addMessage({
+              role: "brain",
+              content: `🎉 **Paper complete!** ${data.message}\n\nGo to **History** to view and export your paper.`,
+              agentSource: "Brain",
+            });
           });
           setIsProcessing(false);
           setTimeout(() => setAgents(DEFAULT_AGENTS), 2000);
@@ -294,6 +305,7 @@ export function useResearchStore() {
     connectionStatus,
     sessionId: ws.sessionId,
     lastResult,
+    currentPaper,
     sendMessage,
     updateApiKey,
     connectBackend,

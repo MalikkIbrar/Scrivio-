@@ -32,6 +32,7 @@ class PaperCreateRequest(BaseModel):
 
 class PaperCreateResponse(BaseModel):
     paper_id: str
+    name: str
     status: str
     stream_url: str
     estimated_minutes: int
@@ -39,6 +40,7 @@ class PaperCreateResponse(BaseModel):
 
 class PaperStatusResponse(BaseModel):
     paper_id: str
+    name: Optional[str] = "Untitled Paper"
     status: str
     progress: Optional[int] = None
     agent_status: Optional[str] = None
@@ -68,6 +70,7 @@ class SectionItem(BaseModel):
 
 class PaperResultResponse(BaseModel):
     paper_id: str
+    name: Optional[str] = "Untitled Paper"
     status: str
     progress: Optional[int] = 100
     agent_status: Optional[str] = None

@@ -15,16 +15,17 @@ async def stream_paper_status(paper_id: str):
         while True:
             now = time.time()
             if now - start > 1200:  # 20 min hard timeout
-                yield 'data: {"event":"error","data":{"message":"Timeout after 20 minutes"}}\n\n'
+                yield json.dumps({"event": "error", "data": {"message": "Timeout after 20 minutes"}})
                 break
             # Send SSE comment heartbeat every 15s to keep connection alive
             if now - last_heartbeat >= 15:
-                yield ": heartbeat\n\n"
+                yield ": heartbeat"
                 last_heartbeat = now
             events = await r.lrange(key, index, -1)
             for event_bytes in events:
                 event_str = event_bytes.decode()
-                yield f"data: {event_str}\n\n"
+                # Yield the raw JSON string — EventSourceResponse wraps it with "data: " prefix
+                yield event_str
                 index += 1
                 parsed = json.loads(event_str)
                 if parsed.get("event") in ("complete", "error"):
