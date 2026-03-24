@@ -8,10 +8,11 @@ from backend.config import settings
 logger = get_logger(__name__)
 
 CITATION_RULE = """CITATION RULE — ABSOLUTE AND NON-NEGOTIABLE:
-Every factual claim must be supported by a source from the research_findings.
-If no verified source exists in research_findings for a claim, write [CITATION NEEDED].
+Every factual claim must be supported by a source from the research_findings provided.
+Use the available sources to support claims — they are real, verified papers.
 NEVER invent author names, journal titles, DOIs, years, or page numbers.
-A fabricated citation is academic fraud. It is strictly forbidden."""
+A fabricated citation is academic fraud. It is strictly forbidden.
+Only write [CITATION NEEDED] if a claim is highly specific and genuinely has NO matching source in the list provided."""
 
 
 def _build_system_prompt(state: PaperState) -> str:
@@ -128,7 +129,7 @@ async def run_writer(state: PaperState) -> dict:
                                 {"role": "user", "content": (
                                     f"Write the '{title}' section (~{target_words} words).\n"
                                     f"Key points: {', '.join(key_points) if key_points else 'as appropriate'}\n"
-                                    f"Sources:\n{sources_text[:1500]}"
+                                    f"You MUST cite from these sources — do NOT write [CITATION NEEDED] if a source below is relevant:\n{sources_text[:1500]}"
                                 )},
                             ],
                             temperature=0.7,
@@ -155,7 +156,7 @@ async def run_writer(state: PaperState) -> dict:
                                         f"Write part {chunk_num}/{total_chunks} of the '{title}' section "
                                         f"(~{this_chunk} words).{continuation}\n"
                                         f"Key points: {', '.join(key_points) if key_points else 'as appropriate'}\n"
-                                        f"Sources:\n{sources_text[:1500]}"
+                                        f"You MUST cite from these sources — do NOT write [CITATION NEEDED] if a source below is relevant:\n{sources_text[:1500]}"
                                     )},
                                 ],
                                 temperature=0.7,
@@ -171,16 +172,28 @@ async def run_writer(state: PaperState) -> dict:
                 try:
                     content = await _write_section_groq(llm, section, state, sources_text)
                 except Exception as section_err:
-                    # If 70b hits daily token limit, fall back to 8b for remaining sections
                     err_str = str(section_err)
-                    if "429" in err_str and ("tokens per day" in err_str.lower() or "TPD" in err_str or "rate_limit" in err_str.lower()):
-                        logger.warning("writer_70b_tpd_exceeded_switching_to_8b", section=title)
-                        llm = ChatGroq(
-                            api_key=settings.GROQ_API_KEY,
-                            model="llama-3.1-8b-instant",
-                            temperature=0.7,
+                    # Fall back to DeepSeek on any Groq failure (401, 429, TPD, etc.)
+                    if "401" in err_str or "429" in err_str or "tokens per day" in err_str.lower() or "TPD" in err_str or "rate_limit" in err_str.lower() or "invalid_api_key" in err_str.lower() or "expired_api_key" in err_str.lower():
+                        logger.warning("writer_groq_failed_switching_to_deepseek", section=title, error=err_str[:100])
+                        ds_client = AsyncOpenAI(
+                            api_key=settings.DEEPSEEK_API_KEY,
+                            base_url="https://api.deepseek.com/v1",
                         )
-                        content = await _write_section_groq(llm, section, state, sources_text)
+                        resp = await ds_client.chat.completions.create(
+                            model="deepseek-chat",
+                            messages=[
+                                {"role": "system", "content": _build_system_prompt(state)},
+                                {"role": "user", "content": (
+                                    f"Write the '{title}' section (~{section.get('target_words', 500)} words).\n"
+                                    f"Key points: {', '.join(section.get('key_points', [])) or 'as appropriate'}\n"
+                                    f"You MUST cite from these sources — do NOT write [CITATION NEEDED] if a source below is relevant:\n{sources_text[:1500]}"
+                                )},
+                            ],
+                            temperature=0.7,
+                            max_tokens=1200,
+                        )
+                        content = resp.choices[0].message.content
                     else:
                         raise
 

@@ -1,6 +1,7 @@
 import json
 from langchain_groq import ChatGroq
 from langchain_core.messages import SystemMessage, HumanMessage
+from openai import AsyncOpenAI
 from backend.graph.state import PaperState
 from backend.utils.logger import get_logger
 from backend.config import settings
@@ -16,15 +17,32 @@ TEMPLATES = {
 }
 
 
+async def _plan_with_deepseek(system_prompt: str, user_msg: str) -> list:
+    """Fallback outline planning using DeepSeek when Groq is unavailable."""
+    client = AsyncOpenAI(
+        api_key=settings.DEEPSEEK_API_KEY,
+        base_url="https://api.deepseek.com/v1",
+    )
+    resp = await client.chat.completions.create(
+        model="deepseek-chat",
+        messages=[
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_msg},
+        ],
+        temperature=0.3,
+        max_tokens=2000,
+    )
+    content = resp.choices[0].message.content.strip()
+    if "```" in content:
+        content = content.split("```")[1]
+        if content.startswith("json"):
+            content = content[4:]
+    return json.loads(content.strip())
+
+
 async def run_outline_planner(state: PaperState) -> dict:
     logger.info("agent_started", agent="outline_planner", paper_id=state["paper_id"])
     try:
-        llm = ChatGroq(
-            api_key=settings.GROQ_API_KEY,
-            model="llama-3.1-8b-instant",
-            temperature=0.3,
-        )
-
         template = TEMPLATES.get(state["paper_type"], TEMPLATES["research_paper"])
         target_words = state["target_word_count"]
         sources = state.get("research_findings", {}).get("sources", [])
@@ -48,24 +66,36 @@ Citation style: {state['citation_style']}
 Available sources: {json.dumps(source_titles)}
 Research summary: {state.get('research_findings', {}).get('summary', '')[:500]}"""
 
-        response = await llm.ainvoke([
-            SystemMessage(content=system_prompt),
-            HumanMessage(content=user_msg),
-        ])
-
-        # Parse JSON from response
-        content = response.content.strip()
-        # Extract JSON array if wrapped in markdown
-        if "```" in content:
-            content = content.split("```")[1]
-            if content.startswith("json"):
-                content = content[4:]
-        outline = json.loads(content.strip())
+        # Try Groq first, fall back to DeepSeek on any auth/rate error
+        outline = None
+        try:
+            llm = ChatGroq(
+                api_key=settings.GROQ_API_KEY,
+                model="llama-3.1-8b-instant",
+                temperature=0.3,
+            )
+            response = await llm.ainvoke([
+                SystemMessage(content=system_prompt),
+                HumanMessage(content=user_msg),
+            ])
+            content = response.content.strip()
+            if "```" in content:
+                content = content.split("```")[1]
+                if content.startswith("json"):
+                    content = content[4:]
+            outline = json.loads(content.strip())
+        except Exception as groq_err:
+            err_str = str(groq_err)
+            if "401" in err_str or "429" in err_str or "expired" in err_str.lower() or "invalid" in err_str.lower():
+                logger.warning("outline_planner_groq_failed_switching_to_deepseek", error=err_str[:80])
+                outline = await _plan_with_deepseek(system_prompt, user_msg)
+            else:
+                raise
 
         return {"agent_status": "outline_planner", "outline": outline}
     except Exception as e:
         logger.error("agent_failed", agent="outline_planner", error=str(e))
-        # Fallback: use template directly
+        # Last-resort fallback: use template with empty key_points
         template = TEMPLATES.get(state["paper_type"], TEMPLATES["research_paper"])
         target = state["target_word_count"]
         n = max(len(template) - 2, 1)

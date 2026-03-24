@@ -69,6 +69,15 @@ def generate_paper_task(self, paper_id: str, initial_state_dict: dict):
     _publish(paper_id, "agent_update", "orchestrator", 5, "Starting pipeline...")
 
     try:
+        # Mark as running immediately so polling can distinguish queued vs in-progress
+        sync_url = settings.DATABASE_URL.replace("sqlite+aiosqlite", "sqlite")
+        engine = create_engine(sync_url)
+        Session = sessionmaker(engine)
+        with Session() as db:
+            paper = db.query(Paper).filter(Paper.id == paper_id).first()
+            if paper:
+                paper.status = "running"
+                db.commit()
         # Run async pipeline in sync context
         final_state = asyncio.run(_run_pipeline(paper_id, initial_state_dict, _publish))
 

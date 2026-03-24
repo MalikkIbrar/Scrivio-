@@ -2,6 +2,7 @@ import asyncio
 import difflib
 from langchain_groq import ChatGroq
 from langchain_core.messages import SystemMessage, HumanMessage
+from openai import AsyncOpenAI
 from backend.graph.state import PaperState
 from backend.utils.logger import get_logger
 from backend.services.semantic_scholar import search_semantic_scholar
@@ -12,6 +13,24 @@ from backend.services.crawl_service import crawl_url
 from backend.config import settings
 
 logger = get_logger(__name__)
+
+
+async def _llm_invoke_with_fallback(groq_llm, messages: list, paper_id: str, task: str) -> str:
+    """Try Groq first; fall back to DeepSeek on 401/429/expired errors."""
+    try:
+        resp = await groq_llm.ainvoke(messages)
+        return resp.content
+    except Exception as e:
+        err = str(e)
+        if "401" in err or "429" in err or "expired" in err.lower() or "invalid" in err.lower() or "TPD" in err:
+            logger.warning("researcher_groq_failed_switching_to_deepseek", task=task, paper_id=paper_id, error=err[:80])
+            ds = AsyncOpenAI(api_key=settings.DEEPSEEK_API_KEY, base_url="https://api.deepseek.com/v1")
+            ds_msgs = [{"role": ("system" if m.type == "system" else "user"), "content": m.content} for m in messages]
+            resp = await ds.chat.completions.create(
+                model="deepseek-chat", messages=ds_msgs, temperature=0.3, max_tokens=500
+            )
+            return resp.choices[0].message.content
+        raise
 
 
 def _deduplicate(sources: list[dict]) -> list[dict]:
@@ -47,21 +66,14 @@ async def run_researcher(state: PaperState) -> dict:
 
         # Generate 3 diverse search queries
         try:
-            query_response = await llm.ainvoke([
+            query_content = await _llm_invoke_with_fallback(llm, [
                 SystemMessage(content="Generate exactly 3 diverse academic search queries for the given topic. Return only the queries, one per line, no numbering."),
                 HumanMessage(content=f"Topic: {state['topic']}"),
-            ])
+            ], state["paper_id"], "query_generation")
         except Exception as q_err:
-            if "429" in str(q_err) and ("tokens per day" in str(q_err).lower() or "TPD" in str(q_err)):
-                logger.warning("researcher_70b_tpd_exceeded_switching_to_8b")
-                llm = ChatGroq(api_key=settings.GROQ_API_KEY, model="llama-3.1-8b-instant", temperature=0.3)
-                query_response = await llm.ainvoke([
-                    SystemMessage(content="Generate exactly 3 diverse academic search queries for the given topic. Return only the queries, one per line, no numbering."),
-                    HumanMessage(content=f"Topic: {state['topic']}"),
-                ])
-            else:
-                raise
-        queries = [q.strip() for q in query_response.content.strip().split("\n") if q.strip()][:3]
+            logger.warning("researcher_query_gen_failed", error=str(q_err)[:80])
+            query_content = state["topic"]  # fallback: use topic directly
+        queries = [q.strip() for q in query_content.strip().split("\n") if q.strip()][:3]
         if not queries:
             queries = [state["topic"]]
 
@@ -112,22 +124,13 @@ async def run_researcher(state: PaperState) -> dict:
             for s in unique_sources
         )
         try:
-            summary_response = await llm.ainvoke([
+            summary_text = await _llm_invoke_with_fallback(llm, [
                 SystemMessage(content="You are a research assistant. Summarize the key themes and findings from these academic sources in 3-4 paragraphs."),
                 HumanMessage(content=f"Topic: {state['topic']}\n\nSources:\n{sources_text}"),
-            ])
-            summary_text = summary_response.content
+            ], state["paper_id"], "summary")
         except Exception as s_err:
-            if "429" in str(s_err) and ("tokens per day" in str(s_err).lower() or "TPD" in str(s_err)):
-                logger.warning("researcher_summary_70b_tpd_switching_to_8b")
-                llm8b = ChatGroq(api_key=settings.GROQ_API_KEY, model="llama-3.1-8b-instant", temperature=0.3)
-                summary_response = await llm8b.ainvoke([
-                    SystemMessage(content="You are a research assistant. Summarize the key themes and findings from these academic sources in 3-4 paragraphs."),
-                    HumanMessage(content=f"Topic: {state['topic']}\n\nSources:\n{sources_text}"),
-                ])
-                summary_text = summary_response.content
-            else:
-                raise
+            logger.warning("researcher_summary_failed", error=str(s_err)[:80])
+            summary_text = f"Research on {state['topic']} drawing from {len(unique_sources)} academic sources."
 
         research_findings = {
             "sources": unique_sources,

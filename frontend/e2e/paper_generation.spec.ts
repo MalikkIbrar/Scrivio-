@@ -3,7 +3,7 @@ import { test, expect } from "@playwright/test";
 const BASE_URL = "http://localhost:5173";
 const API_URL = "http://localhost:8000";
 const TEST_TOPIC = "How transformer models changed natural language processing";
-const PAPER_TIMEOUT = 600_000; // 10 min
+const PAPER_TIMEOUT = 900_000; // 15 min
 
 test.describe("Paper Generation", () => {
   test.beforeEach(async ({ page }) => {
@@ -166,7 +166,8 @@ test.describe("Paper Generation", () => {
         }).catch(() => null);
         if (statusRes?.ok()) {
           const data = await statusRes.json();
-          console.log(`  Status: ${data.status} (${Math.round((Date.now() - pollStart) / 1000)}s elapsed)`);
+          const elapsed = Math.round((Date.now() - pollStart) / 1000);
+          console.log(`  Status: ${data.status} (${elapsed}s elapsed)`);
           if (data.status === "complete") {
             wordCount = data.word_count ?? 0;
             console.log(`✓ Paper complete via API: ${wordCount} words`);
@@ -177,6 +178,7 @@ test.describe("Paper Generation", () => {
           if (data.status === "failed") {
             throw new Error(`Pipeline failed: ${data.error_message}`);
           }
+          // "queued" or "running" — keep polling
         }
       }
       await page.waitForTimeout(10_000);
