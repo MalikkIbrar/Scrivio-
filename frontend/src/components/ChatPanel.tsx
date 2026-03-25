@@ -32,12 +32,21 @@ export default function ChatPanel({ messages, isProcessing, onSend }: ChatPanelP
   const [attachedFiles, setAttachedFiles] = useState<AttachedFile[]>([]);
   const [uploading, setUploading] = useState(false);
   const bottomRef = useRef<HTMLDivElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
   const pdfInputRef = useRef<HTMLInputElement>(null);
   const imgInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages]);
+
+  // Auto-resize textarea as content grows
+  useEffect(() => {
+    const ta = textareaRef.current;
+    if (!ta) return;
+    ta.style.height = "auto";
+    ta.style.height = `${Math.min(ta.scrollHeight, 200)}px`;
+  }, [input]);
 
   const handleSend = () => {
     if (!input.trim() || isProcessing) return;
@@ -46,6 +55,15 @@ export default function ChatPanel({ messages, isProcessing, onSend }: ChatPanelP
     onSend(input.trim(), fileIds, graphIds);
     setInput("");
     setAttachedFiles([]);
+    if (textareaRef.current) textareaRef.current.style.height = "auto";
+  };
+
+  // Enter sends, Shift+Enter adds a new line
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      handleSend();
+    }
   };
 
   const uploadFiles = async (files: FileList, type: "pdf" | "graph") => {
@@ -55,13 +73,10 @@ export default function ChatPanel({ messages, isProcessing, onSend }: ChatPanelP
       const results = type === "pdf"
         ? await api.uploadFiles(files)
         : await api.uploadGraphs(files);
-      const newFiles: AttachedFile[] = results.map(r => ({
-        file_id: r.file_id,
-        filename: r.filename,
-        file_type: type,
-        chunks_count: r.chunks_count,
-      }));
-      setAttachedFiles(prev => [...prev, ...newFiles]);
+      setAttachedFiles(prev => [
+        ...prev,
+        ...results.map(r => ({ file_id: r.file_id, filename: r.filename, file_type: type, chunks_count: r.chunks_count })),
+      ]);
       toast({
         title: `${results.length} file${results.length > 1 ? "s" : ""} attached`,
         description: type === "pdf"
@@ -69,18 +84,13 @@ export default function ChatPanel({ messages, isProcessing, onSend }: ChatPanelP
           : "Images ready for figure placement",
       });
     } catch (e) {
-      toast({
-        title: "Upload failed",
-        description: e instanceof Error ? e.message : "Unknown error",
-        variant: "destructive",
-      });
+      toast({ title: "Upload failed", description: e instanceof Error ? e.message : "Unknown error", variant: "destructive" });
     } finally {
       setUploading(false);
     }
   };
 
-  const removeFile = (id: string) =>
-    setAttachedFiles(prev => prev.filter(f => f.file_id !== id));
+  const removeFile = (id: string) => setAttachedFiles(prev => prev.filter(f => f.file_id !== id));
 
   return (
     <div className="flex flex-col h-full">
@@ -140,7 +150,7 @@ export default function ChatPanel({ messages, isProcessing, onSend }: ChatPanelP
         <div ref={bottomRef} />
       </div>
 
-      {/* Attached files */}
+      {/* Attached file chips */}
       <AnimatePresence>
         {attachedFiles.length > 0 && (
           <motion.div
@@ -150,17 +160,10 @@ export default function ChatPanel({ messages, isProcessing, onSend }: ChatPanelP
             className="px-4 pb-2 flex flex-wrap gap-2"
           >
             {attachedFiles.map(f => (
-              <div
-                key={f.file_id}
-                className="flex items-center gap-1.5 bg-primary/10 border border-primary/30 rounded-full px-3 py-1 text-xs text-primary"
-              >
-                {f.file_type === "pdf"
-                  ? <FileText className="w-3 h-3" />
-                  : <Image className="w-3 h-3" />}
+              <div key={f.file_id} className="flex items-center gap-1.5 bg-primary/10 border border-primary/30 rounded-full px-3 py-1 text-xs text-primary">
+                {f.file_type === "pdf" ? <FileText className="w-3 h-3" /> : <Image className="w-3 h-3" />}
                 <span className="max-w-[120px] truncate">{f.filename}</span>
-                {f.file_type === "pdf" && (
-                  <span className="text-primary/60">·{f.chunks_count}c</span>
-                )}
+                {f.file_type === "pdf" && <span className="text-primary/60">·{f.chunks_count}c</span>}
                 <button onClick={() => removeFile(f.file_id)} className="ml-1 hover:text-destructive">
                   <X className="w-3 h-3" />
                 </button>
@@ -170,73 +173,44 @@ export default function ChatPanel({ messages, isProcessing, onSend }: ChatPanelP
         )}
       </AnimatePresence>
 
-      {/* Input row */}
+      {/* Input area */}
       <div className="border-t border-border p-4">
-        {/* Hidden file inputs */}
-        <input
-          ref={pdfInputRef}
-          type="file"
-          accept=".pdf"
-          multiple
-          className="hidden"
-          onChange={e => e.target.files && uploadFiles(e.target.files, "pdf")}
-        />
-        <input
-          ref={imgInputRef}
-          type="file"
-          accept="image/png,image/jpeg,image/svg+xml"
-          multiple
-          className="hidden"
-          onChange={e => e.target.files && uploadFiles(e.target.files, "graph")}
-        />
+        <input ref={pdfInputRef} type="file" accept=".pdf" multiple className="hidden"
+          onChange={e => e.target.files && uploadFiles(e.target.files, "pdf")} />
+        <input ref={imgInputRef} type="file" accept="image/png,image/jpeg,image/svg+xml" multiple className="hidden"
+          onChange={e => e.target.files && uploadFiles(e.target.files, "graph")} />
 
         <div className="flex gap-2 items-end">
           {/* Attach buttons */}
-          <div className="flex gap-1 shrink-0">
-            <Button
-              variant="ghost"
-              size="icon"
-              className="h-9 w-9 text-muted-foreground hover:text-foreground"
-              onClick={() => pdfInputRef.current?.click()}
-              disabled={isProcessing || uploading}
-              title="Attach PDF"
-            >
-              {uploading ? (
-                <motion.div animate={{ rotate: 360 }} transition={{ duration: 1, repeat: Infinity, ease: "linear" }}>
-                  <Paperclip className="w-4 h-4" />
-                </motion.div>
-              ) : (
-                <Paperclip className="w-4 h-4" />
-              )}
+          <div className="flex gap-1 shrink-0 pb-0.5">
+            <Button variant="ghost" size="icon" className="h-9 w-9 text-muted-foreground hover:text-foreground"
+              onClick={() => pdfInputRef.current?.click()} disabled={isProcessing || uploading} title="Attach PDF">
+              <Paperclip className={`w-4 h-4 ${uploading ? "animate-bounce" : ""}`} />
             </Button>
-            <Button
-              variant="ghost"
-              size="icon"
-              className="h-9 w-9 text-muted-foreground hover:text-foreground"
-              onClick={() => imgInputRef.current?.click()}
-              disabled={isProcessing || uploading}
-              title="Attach image/graph"
-            >
+            <Button variant="ghost" size="icon" className="h-9 w-9 text-muted-foreground hover:text-foreground"
+              onClick={() => imgInputRef.current?.click()} disabled={isProcessing || uploading} title="Attach image">
               <Image className="w-4 h-4" />
             </Button>
           </div>
 
-          <input
+          {/* Auto-expanding textarea */}
+          <textarea
+            ref={textareaRef}
             value={input}
             onChange={e => setInput(e.target.value)}
-            onKeyDown={e => e.key === "Enter" && handleSend()}
-            placeholder={attachedFiles.length > 0
-              ? `Research topic for ${attachedFiles.length} attached file${attachedFiles.length > 1 ? "s" : ""}...`
-              : "Ask the Brain to research something..."}
-            className="flex-1 bg-secondary border border-border rounded-lg px-4 py-2.5 text-sm font-display text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+            onKeyDown={handleKeyDown}
+            placeholder={
+              attachedFiles.length > 0
+                ? `Research topic for ${attachedFiles.length} file${attachedFiles.length > 1 ? "s" : ""}... (Shift+Enter for new line)`
+                : "Ask the Brain to research something... (Shift+Enter for new line)"
+            }
+            rows={1}
             disabled={isProcessing}
+            className="flex-1 bg-secondary border border-border rounded-lg px-4 py-2.5 text-sm font-display text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring resize-none overflow-hidden leading-relaxed"
+            style={{ minHeight: "42px", maxHeight: "200px" }}
           />
-          <Button
-            onClick={handleSend}
-            disabled={isProcessing || !input.trim()}
-            size="icon"
-            className="shrink-0"
-          >
+
+          <Button onClick={handleSend} disabled={isProcessing || !input.trim()} size="icon" className="shrink-0 self-end">
             <Send className="w-4 h-4" />
           </Button>
         </div>
