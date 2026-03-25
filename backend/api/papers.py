@@ -203,6 +203,15 @@ async def regenerate_section(
     if section_idx is None:
         raise HTTPException(status_code=404, detail=f"Section '{req.section_title}' not found")
 
+    # Plain save — instructions prefixed with REPLACE_CONTENT: just stores the text directly
+    if req.instructions.startswith("REPLACE_CONTENT:"):
+        new_content = req.instructions[len("REPLACE_CONTENT:"):]
+        sections[section_idx]["content"] = new_content
+        rj["sections"] = sections
+        paper.result_json = rj
+        await db.flush()
+        return {"section_title": req.section_title, "content": new_content}
+
     # Re-run writer on just this section
     from backend.agents.writer import _write_section_groq
     from langchain_groq import ChatGroq
