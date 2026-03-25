@@ -129,20 +129,23 @@ export default function ChatPanel({ messages, isProcessing, onSend }: ChatPanelP
 
         {isProcessing && (
           <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="flex gap-3">
-            <div className="w-8 h-8 rounded-full border border-primary/30 flex items-center justify-center">
+            <div className="w-8 h-8 rounded-full border border-primary/30 flex items-center justify-center shrink-0">
               <Brain className="w-4 h-4 text-primary animate-agent-pulse" />
             </div>
-            <div className="bg-card border border-border rounded-lg px-4 py-3">
+            <div className="bg-card border border-border rounded-lg px-4 py-3 flex-1">
               <span className="text-[10px] font-mono text-primary uppercase tracking-wider">Brain</span>
-              <div className="flex gap-1 mt-2">
-                {[0, 1, 2].map(i => (
-                  <motion.div
-                    key={i}
-                    animate={{ opacity: [0.3, 1, 0.3] }}
-                    transition={{ duration: 1.2, repeat: Infinity, delay: i * 0.2 }}
-                    className="w-2 h-2 rounded-full bg-primary"
-                  />
-                ))}
+              <div className="flex items-center gap-2 mt-2">
+                <div className="flex gap-1">
+                  {[0, 1, 2].map(i => (
+                    <motion.div
+                      key={i}
+                      animate={{ opacity: [0.3, 1, 0.3] }}
+                      transition={{ duration: 1.2, repeat: Infinity, delay: i * 0.2 }}
+                      className="w-2 h-2 rounded-full bg-primary"
+                    />
+                  ))}
+                </div>
+                <span className="text-xs text-muted-foreground font-mono">Pipeline running — see agent cards for live progress</span>
               </div>
             </div>
           </motion.div>

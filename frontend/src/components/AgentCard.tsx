@@ -40,8 +40,9 @@ const AgentCard = forwardRef<HTMLDivElement, AgentCardProps>(({ agent }, ref) =>
       <p className="text-xs text-muted-foreground font-mono mb-1">{agent.role}</p>
       {agent.lastMessage && isRunning && (
         <motion.p
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
+          key={agent.lastMessage}
+          initial={{ opacity: 0, x: -4 }}
+          animate={{ opacity: 1, x: 0 }}
           className="text-xs text-foreground/70 font-mono mt-2 truncate"
         >
           → {agent.lastMessage}

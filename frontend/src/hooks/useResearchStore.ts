@@ -249,7 +249,8 @@ export function useResearchStore() {
         agentSource: "Brain",
       });
 
-      // Stream SSE progress updates → update agent cards
+      // Stream SSE progress updates → update agent cards + post chat messages
+      const lastAgentRef = { current: "" };
       const stopStream = api.streamPaperStatus(
         paper_id,
         (data) => {
@@ -263,11 +264,31 @@ export function useResearchStore() {
             humanizer: "pdf-parser",
           };
           const agentId = agentMap[data.agent] || data.agent;
-          setAgents(prev => prev.map(a =>
-            a.id === agentId
-              ? { ...a, status: "running", lastMessage: data.message, progress: data.progress }
-              : a
-          ));
+
+          // Mark previous agent complete, new one running
+          setAgents(prev => prev.map(a => {
+            if (a.id === agentId) return { ...a, status: "running", lastMessage: data.message, progress: data.progress };
+            if (a.status === "running" && a.id !== agentId) return { ...a, status: "complete" };
+            return a;
+          }));
+
+          // Post a chat message when a new agent starts (not duplicates)
+          if (data.agent !== lastAgentRef.current) {
+            lastAgentRef.current = data.agent;
+            const agentLabels: Record<string, string> = {
+              orchestrator: "🧠 Brain",
+              researcher: "🔍 Web Searcher",
+              outline_planner: "📋 RAG Retrieval",
+              writer: "✍️ Writer",
+              graph_placer: "📊 Data Scientist",
+              reviewer: "🔬 Reviewer",
+              humanizer: "✨ PDF Parser",
+            };
+            addMessage({
+              role: "system",
+              content: `**${agentLabels[data.agent] ?? data.agent}** — ${data.message}`,
+            });
+          }
         },
         (err) => {
           addMessage({ role: "system", content: `❌ Pipeline error: ${err.message}` });
@@ -295,31 +316,29 @@ export function useResearchStore() {
         },
       );
 
-      // Polling fallback — every 12s check DB status in case SSE drops
-      // Also drives the agent card sequence so the UI always shows progress
-      const AGENT_SEQUENCE = [
-        { id: "brain",          label: "Setting up...",                  pct: 5  },
-        { id: "web-searcher",   label: "Searching academic databases...", pct: 20 },
-        { id: "rag-retrieval",  label: "Planning paper structure...",     pct: 35 },
-        { id: "writer",         label: "Writing paper sections...",       pct: 55 },
-        { id: "data-scientist", label: "Placing figures...",              pct: 70 },
-        { id: "reviewer",       label: "Reviewing quality...",            pct: 80 },
-        { id: "pdf-parser",     label: "Finalizing paper...",             pct: 92 },
-      ];
-      let seqIdx = 0;
+      // Poll every 15s for completion — no fake sequence, just DB check
+      // The active agent card stays animated via its "running" status
+      const WORKING_HINTS: Record<string, string[]> = {
+        "web-searcher":   ["Querying Semantic Scholar...", "Searching arXiv...", "Checking CrossRef...", "Scanning PubMed...", "Enriching DOIs..."],
+        "rag-retrieval":  ["Analyzing research findings...", "Planning section structure...", "Allocating word counts...", "Mapping citations to sections..."],
+        "writer":         ["Writing Abstract...", "Drafting Introduction...", "Writing Literature Review...", "Drafting Methodology...", "Writing Results...", "Drafting Discussion...", "Writing Conclusion..."],
+        "reviewer":       ["Checking academic tone...", "Verifying citation density...", "Reviewing logic flow...", "Scoring completeness..."],
+        "pdf-parser":     ["Humanizing language...", "Smoothing transitions...", "Finalizing references..."],
+        "brain":          ["Coordinating agents...", "Setting up pipeline..."],
+        "data-scientist": ["Checking for figures...", "Processing graphs..."],
+      };
+      const hintCounters: Record<string, number> = {};
+
       const pollInterval = setInterval(async () => {
-        // Advance the visual agent sequence regardless of SSE
-        if (seqIdx < AGENT_SEQUENCE.length) {
-          const step = AGENT_SEQUENCE[seqIdx];
-          setAgents(prev => prev.map(a =>
-            a.id === step.id
-              ? { ...a, status: "running", lastMessage: step.label, progress: step.pct }
-              : a.status === "running" && seqIdx > 0 && a.id === AGENT_SEQUENCE[seqIdx - 1]?.id
-                ? { ...a, status: "complete" }
-                : a
-          ));
-          seqIdx++;
-        }
+        // Rotate the working hint on the currently active agent card
+        setAgents(prev => prev.map(a => {
+          if (a.status !== "running") return a;
+          const hints = WORKING_HINTS[a.id];
+          if (!hints) return a;
+          const idx = (hintCounters[a.id] ?? 0) % hints.length;
+          hintCounters[a.id] = idx + 1;
+          return { ...a, lastMessage: hints[idx] };
+        }));
 
         // Check DB for completion
         try {
@@ -330,7 +349,6 @@ export function useResearchStore() {
             setCurrentPaper(paper);
             setIsProcessing(false);
             setTimeout(() => setAgents(DEFAULT_AGENTS), 2000);
-            // Only add completion message if not already added by SSE
             setMessages(prev => {
               const alreadyComplete = prev.some(m => m.content.includes("Paper complete"));
               if (alreadyComplete) return prev;
@@ -350,7 +368,7 @@ export function useResearchStore() {
             setAgents(DEFAULT_AGENTS);
           }
         } catch { /* ignore poll errors */ }
-      }, 12_000);
+      }, 15_000);
     }).catch(e => {
       addMessage({ role: "system", content: `❌ Failed to start research: ${e instanceof Error ? e.message : "Unknown error"}` });
       setIsProcessing(false);
