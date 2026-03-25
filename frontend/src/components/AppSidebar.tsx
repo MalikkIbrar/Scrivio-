@@ -11,7 +11,7 @@ import { useIsMobile } from "@/hooks/use-mobile";
 const NAV_ITEMS = [
   { path: "/", icon: LayoutDashboard, label: "Dashboard", shortcut: "D" },
   { path: "/chat", icon: MessageSquare, label: "Brain Chat", shortcut: "C" },
-  { path: "/papers", icon: BookOpen, label: "Papers", shortcut: "P" },
+  { path: "/papers", icon: BookOpen, label: "My Library", shortcut: "P" },
   { path: "/history", icon: Clock, label: "History", shortcut: "H" },
   { path: "/settings", icon: Settings, label: "Settings", shortcut: "S" },
   { path: "/docs", icon: FileText, label: "Architecture", shortcut: "A" },
