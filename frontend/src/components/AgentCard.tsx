@@ -7,7 +7,7 @@ const STATUS_STYLES: Record<string, string> = {
   running: "bg-agent-running/20 border-agent-running/40 text-agent-running",
   error: "bg-agent-error/20 border-agent-error/40 text-agent-error",
   complete: "bg-agent-complete/20 border-agent-complete/40 text-agent-complete",
-  pending: "bg-agent-pending/20 border-agent-pending/40 text-agent-pending",
+  pending: "bg-yellow-500/20 border-yellow-500/40 text-yellow-400",
 };
 
 interface AgentCardProps {
@@ -16,6 +16,7 @@ interface AgentCardProps {
 
 const AgentCard = forwardRef<HTMLDivElement, AgentCardProps>(({ agent }, ref) => {
   const isRunning = agent.status === "running";
+  const isActive = agent.status === "running" || agent.status === "pending";
 
   return (
     <motion.div
@@ -23,7 +24,7 @@ const AgentCard = forwardRef<HTMLDivElement, AgentCardProps>(({ agent }, ref) =>
       layout
       initial={{ opacity: 0, y: 10 }}
       animate={{ opacity: 1, y: 0 }}
-      className={`rounded-lg border p-4 transition-all ${STATUS_STYLES[agent.status]} ${isRunning ? "glow-primary" : ""}`}
+      className={`rounded-lg border p-4 transition-all ${STATUS_STYLES[agent.status] ?? STATUS_STYLES.idle} ${isActive ? "glow-primary" : ""}`}
       role="article"
       aria-label={`Agent: ${agent.name}, Status: ${agent.status}`}
     >
@@ -38,7 +39,7 @@ const AgentCard = forwardRef<HTMLDivElement, AgentCardProps>(({ agent }, ref) =>
         </span>
       </div>
       <p className="text-xs text-muted-foreground font-mono mb-1">{agent.role}</p>
-      {agent.lastMessage && isRunning && (
+      {agent.lastMessage && isActive && (
         <motion.p
           key={agent.lastMessage}
           initial={{ opacity: 0, x: -4 }}

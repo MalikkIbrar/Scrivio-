@@ -249,6 +249,11 @@ export function useResearchStore() {
         agentSource: "Brain",
       });
 
+      // Immediately show Brain card as pending/queued
+      setAgents(prev => prev.map(a =>
+        a.id === "brain" ? { ...a, status: "pending", lastMessage: "Queued — waiting for worker...", progress: 0 } : a
+      ));
+
       // Stream SSE progress updates → update agent cards + post chat messages
       const lastAgentRef = { current: "" };
       const stopStream = api.streamPaperStatus(
@@ -316,21 +321,20 @@ export function useResearchStore() {
         },
       );
 
-      // Poll every 15s for completion — no fake sequence, just DB check
-      // The active agent card stays animated via its "running" status
+      // Poll every 5s — show queued/running state, rotate hints, detect completion
       const WORKING_HINTS: Record<string, string[]> = {
         "web-searcher":   ["Querying Semantic Scholar...", "Searching arXiv...", "Checking CrossRef...", "Scanning PubMed...", "Enriching DOIs..."],
         "rag-retrieval":  ["Analyzing research findings...", "Planning section structure...", "Allocating word counts...", "Mapping citations to sections..."],
         "writer":         ["Writing Abstract...", "Drafting Introduction...", "Writing Literature Review...", "Drafting Methodology...", "Writing Results...", "Drafting Discussion...", "Writing Conclusion..."],
         "reviewer":       ["Checking academic tone...", "Verifying citation density...", "Reviewing logic flow...", "Scoring completeness..."],
         "pdf-parser":     ["Humanizing language...", "Smoothing transitions...", "Finalizing references..."],
-        "brain":          ["Coordinating agents...", "Setting up pipeline..."],
+        "brain":          ["Setting up pipeline...", "Coordinating agents...", "Initializing research session..."],
         "data-scientist": ["Checking for figures...", "Processing graphs..."],
       };
       const hintCounters: Record<string, number> = {};
 
       const pollInterval = setInterval(async () => {
-        // Rotate the working hint on the currently active agent card
+        // Rotate working hint on currently active agent card
         setAgents(prev => prev.map(a => {
           if (a.status !== "running") return a;
           const hints = WORKING_HINTS[a.id];
@@ -340,10 +344,29 @@ export function useResearchStore() {
           return { ...a, lastMessage: hints[idx] };
         }));
 
-        // Check DB for completion
+        // Check DB status
         try {
           const paper = await api.getPaper(paper_id);
-          if (paper.status === "complete") {
+
+          if (paper.status === "queued") {
+            // Show Brain as pending while waiting for worker
+            setAgents(prev => {
+              const anyActive = prev.some(a => a.status === "running" || a.status === "complete");
+              if (anyActive) return prev;
+              return prev.map(a => a.id === "brain"
+                ? { ...a, status: "pending", lastMessage: "Queued — waiting for worker...", progress: 2 }
+                : a);
+            });
+          } else if (paper.status === "running") {
+            // Worker picked it up — show Brain as running if SSE hasn't fired yet
+            setAgents(prev => {
+              const anyRunning = prev.some(a => a.status === "running");
+              if (anyRunning) return prev;
+              return prev.map(a => a.id === "brain"
+                ? { ...a, status: "running", lastMessage: "Pipeline starting...", progress: 5 }
+                : a);
+            });
+          } else if (paper.status === "complete") {
             clearInterval(pollInterval);
             stopStream();
             setCurrentPaper(paper);
@@ -368,7 +391,7 @@ export function useResearchStore() {
             setAgents(DEFAULT_AGENTS);
           }
         } catch { /* ignore poll errors */ }
-      }, 15_000);
+      }, 5_000);
     }).catch(e => {
       addMessage({ role: "system", content: `❌ Failed to start research: ${e instanceof Error ? e.message : "Unknown error"}` });
       setIsProcessing(false);
