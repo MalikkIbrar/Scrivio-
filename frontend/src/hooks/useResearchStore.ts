@@ -247,7 +247,7 @@ export function useResearchStore() {
       });
 
       // Stream SSE progress updates → update agent cards
-      api.streamPaperStatus(
+      const stopStream = api.streamPaperStatus(
         paper_id,
         (data) => {
           const agentMap: Record<string, string> = {
@@ -291,6 +291,63 @@ export function useResearchStore() {
           setTimeout(() => setAgents(DEFAULT_AGENTS), 2000);
         },
       );
+
+      // Polling fallback — every 12s check DB status in case SSE drops
+      // Also drives the agent card sequence so the UI always shows progress
+      const AGENT_SEQUENCE = [
+        { id: "brain",          label: "Setting up...",                  pct: 5  },
+        { id: "web-searcher",   label: "Searching academic databases...", pct: 20 },
+        { id: "rag-retrieval",  label: "Planning paper structure...",     pct: 35 },
+        { id: "writer",         label: "Writing paper sections...",       pct: 55 },
+        { id: "data-scientist", label: "Placing figures...",              pct: 70 },
+        { id: "reviewer",       label: "Reviewing quality...",            pct: 80 },
+        { id: "pdf-parser",     label: "Finalizing paper...",             pct: 92 },
+      ];
+      let seqIdx = 0;
+      const pollInterval = setInterval(async () => {
+        // Advance the visual agent sequence regardless of SSE
+        if (seqIdx < AGENT_SEQUENCE.length) {
+          const step = AGENT_SEQUENCE[seqIdx];
+          setAgents(prev => prev.map(a =>
+            a.id === step.id
+              ? { ...a, status: "running", lastMessage: step.label, progress: step.pct }
+              : a.status === "running" && seqIdx > 0 && a.id === AGENT_SEQUENCE[seqIdx - 1]?.id
+                ? { ...a, status: "complete" }
+                : a
+          ));
+          seqIdx++;
+        }
+
+        // Check DB for completion
+        try {
+          const paper = await api.getPaper(paper_id);
+          if (paper.status === "complete") {
+            clearInterval(pollInterval);
+            stopStream();
+            setCurrentPaper(paper);
+            setIsProcessing(false);
+            setTimeout(() => setAgents(DEFAULT_AGENTS), 2000);
+            // Only add completion message if not already added by SSE
+            setMessages(prev => {
+              const alreadyComplete = prev.some(m => m.content.includes("Paper complete"));
+              if (alreadyComplete) return prev;
+              return [...prev, {
+                id: Date.now().toString(),
+                role: "brain" as const,
+                content: `🎉 **Paper complete!** "${paper.name || paper_name}" — ${paper.word_count?.toLocaleString() ?? "?"} words, ${paper.citations?.length ?? 0} citations.\n\nView your paper in the **Output** tab or go to [History](/history).`,
+                timestamp: new Date(),
+                agentSource: "Brain",
+              }];
+            });
+          } else if (paper.status === "failed") {
+            clearInterval(pollInterval);
+            stopStream();
+            addMessage({ role: "system", content: `❌ Pipeline failed. Please try again.` });
+            setIsProcessing(false);
+            setAgents(DEFAULT_AGENTS);
+          }
+        } catch { /* ignore poll errors */ }
+      }, 12_000);
     }).catch(e => {
       addMessage({ role: "system", content: `❌ Failed to start research: ${e instanceof Error ? e.message : "Unknown error"}` });
       setIsProcessing(false);
