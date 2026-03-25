@@ -82,9 +82,23 @@ const DEMO_CITATIONS: Citation[] = [
 export default function OutputPage() {
   const { sessionId } = useParams();
   const navigate = useNavigate();
-  const { lastResult, currentPaper } = useResearchStore();
+  const { lastResult, currentPaper: storePaper } = useResearchStore();
   const [activeTab, setActiveTab] = useState<"paper" | "citations" | "graphs">("paper");
   const [copied, setCopied] = useState(false);
+  const [fetchedPaper, setFetchedPaper] = useState<import("@/api/client").PaperResult | null>(null);
+  const [loadError, setLoadError] = useState("");
+
+  // Load paper from API if we have a paper_id in the URL and no in-memory result
+  useEffect(() => {
+    if (!sessionId) return;
+    // If store already has this paper, use it
+    if (storePaper?.paper_id === sessionId) return;
+    api.getPaper(sessionId)
+      .then(p => setFetchedPaper(p))
+      .catch(() => setLoadError("Could not load paper. It may still be processing."));
+  }, [sessionId, storePaper]);
+
+  const currentPaper = storePaper?.paper_id === sessionId ? storePaper : fetchedPaper;
 
   // Map live API result to display format
   const liveSections: Section[] | null = currentPaper?.sections
@@ -100,12 +114,28 @@ export default function OutputPage() {
     : lastResult?.citations?.map((c, i) => ({ id: String(i + 1), text: c.text, source: c.source, page: c.page })) ?? null;
 
   // Use live result if available, else demo
-  const sections = liveSections ?? DEMO_SECTIONS;
-  const citations = liveCitations ?? DEMO_CITATIONS;
+  const isLive = !!(currentPaper?.sections?.length);
+  const sections = isLive ? currentPaper!.sections!.map(s => ({ title: s.title, content: s.content })) : (lastResult?.sections ?? DEMO_SECTIONS);
+  const citations: Citation[] = isLive
+    ? (currentPaper!.citations ?? []).map((c, i) => ({
+        id: String(i + 1),
+        text: `${(c as { authors?: string[] }).authors?.slice(0, 2).join(", ") ?? ""} (${(c as { year?: string }).year ?? ""}). ${(c as { title?: string }).title ?? ""}.`,
+        source: (c as { doi?: string }).doi || (c as { url?: string }).url || "",
+      }))
+    : (lastResult?.citations?.map((c, i) => ({ id: String(i + 1), text: c.text, source: c.source, page: c.page })) ?? DEMO_CITATIONS);
   const graphs = currentPaper?.figures?.map(f => f.filename) ?? lastResult?.graphs ?? [];
-  const paperName = currentPaper?.name ?? (sessionId ? `Session ${sessionId}` : "Latest result");
+  const paperName = currentPaper?.name ?? (sessionId ? `Paper ${sessionId.slice(0, 8)}` : "Latest result");
 
   const fullMarkdown = sections.map(s => `## ${s.title}\n\n${s.content}`).join("\n\n---\n\n");
+
+  if (loadError && !currentPaper) {
+    return (
+      <div className="max-w-4xl mx-auto p-6 text-center py-20">
+        <p className="text-muted-foreground">{loadError}</p>
+        <Button variant="outline" size="sm" className="mt-4" onClick={() => navigate("/history")}>← Back to History</Button>
+      </div>
+    );
+  }
 
   const handleCopy = () => {
     navigator.clipboard.writeText(fullMarkdown);

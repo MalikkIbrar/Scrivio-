@@ -277,13 +277,13 @@ export function useResearchStore() {
             setCurrentPaper(paper);
             addMessage({
               role: "brain",
-              content: `🎉 **Paper complete!** "${paper.name || paper_name}" — ${paper.word_count?.toLocaleString() ?? data.message.match(/\d+/)?.[0] ?? "?"} words, ${paper.citations?.length ?? 0} citations.\n\nView your paper in the **Output** tab or go to [History](/history).`,
+              content: `🎉 **Paper complete!** "${paper.name || paper_name}" — ${paper.word_count?.toLocaleString() ?? data.message.match(/\d+/)?.[0] ?? "?"} words, ${paper.citations?.length ?? 0} citations.\n\n👉 [View your paper](/output/${paper_id})`,
               agentSource: "Brain",
             });
           }).catch(() => {
             addMessage({
               role: "brain",
-              content: `🎉 **Paper complete!** ${data.message}\n\nGo to **History** to view and export your paper.`,
+              content: `🎉 **Paper complete!** ${data.message}\n\n👉 [View your paper](/output/${paper_id})`,
               agentSource: "Brain",
             });
           });
@@ -334,7 +334,7 @@ export function useResearchStore() {
               return [...prev, {
                 id: Date.now().toString(),
                 role: "brain" as const,
-                content: `🎉 **Paper complete!** "${paper.name || paper_name}" — ${paper.word_count?.toLocaleString() ?? "?"} words, ${paper.citations?.length ?? 0} citations.\n\nView your paper in the **Output** tab or go to [History](/history).`,
+                content: `🎉 **Paper complete!** "${paper.name || paper_name}" — ${paper.word_count?.toLocaleString() ?? "?"} words, ${paper.citations?.length ?? 0} citations.\n\n👉 [View your paper](/output/${paper_id})`,
                 timestamp: new Date(),
                 agentSource: "Brain",
               }];

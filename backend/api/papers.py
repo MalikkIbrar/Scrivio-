@@ -30,6 +30,33 @@ def generate_paper_name(topic: str) -> str:
     return name
 
 
+@router.get("")
+async def list_papers(
+    current_user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """List all papers for the current user, newest first."""
+    result = await db.execute(
+        select(Paper)
+        .where(Paper.user_id == current_user["sub"])
+        .order_by(Paper.created_at.desc())
+    )
+    papers = result.scalars().all()
+    return [
+        {
+            "paper_id": p.id,
+            "name": p.name,
+            "topic": p.topic,
+            "status": p.status,
+            "word_count": p.word_count,
+            "citation_count": len((p.result_json or {}).get("citations", [])) if p.result_json else 0,
+            "created_at": p.created_at.isoformat() if p.created_at else None,
+            "completed_at": p.completed_at.isoformat() if p.completed_at else None,
+        }
+        for p in papers
+    ]
+
+
 @router.post("/create", response_model=PaperCreateResponse)
 async def create_paper(
     req: PaperCreateRequest,

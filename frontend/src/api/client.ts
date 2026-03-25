@@ -144,6 +144,20 @@ export const api = {
     return () => controller.abort();
   },
 
+  listPapers: (): Promise<Array<{
+    paper_id: string;
+    name: string;
+    topic: string;
+    status: string;
+    word_count?: number;
+    citation_count: number;
+    created_at?: string;
+    completed_at?: string;
+  }>> =>
+    fetch(`${API_BASE}/api/v1/papers`, {
+      headers: authHeader(),
+    }).then(handleResponse),
+
   getPaper: (paperId: string): Promise<PaperResult> =>
     fetch(`${API_BASE}/api/v1/papers/${paperId}`, {
       headers: authHeader(),

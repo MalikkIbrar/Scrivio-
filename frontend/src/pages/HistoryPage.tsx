@@ -1,135 +1,74 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { 
-  Clock, FileText, ChevronRight, ChevronDown, Trash2, Search, BarChart3, 
-  Play, ExternalLink, Edit2, Plus, RefreshCw, Copy, Check
-} from "lucide-react";
+import { Clock, FileText, ChevronRight, Trash2, Search, Plus, RefreshCw, ExternalLink } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useNavigate } from "react-router-dom";
-import { toast } from "@/components/ui/sonner";
+import { api } from "@/api/client";
 
-interface Paper {
-  id: string;
-  title: string;
-  authors: string[];
-  year: number;
-  source: string;
-  downloadUrl?: string;
+interface PaperSummary {
+  paper_id: string;
+  name: string;
+  topic: string;
+  status: string;
+  word_count?: number;
+  citation_count: number;
+  created_at?: string;
+  completed_at?: string;
 }
-
-interface ResearchSession {
-  id: string;
-  query: string;
-  startedAt: Date;
-  completedAt?: Date;
-  status: "completed" | "running" | "failed";
-  sectionsCount: number;
-  citationsCount: number;
-  graphsCount: number;
-  papers: Paper[];
-}
-
-const DEMO_SESSIONS: ResearchSession[] = [
-  {
-    id: "sess-001",
-    query: "Impact of transformer architectures on NLP benchmarks since 2020",
-    startedAt: new Date("2024-03-01T10:30:00"),
-    completedAt: new Date("2024-03-01T10:45:00"),
-    status: "completed",
-    sectionsCount: 5,
-    citationsCount: 23,
-    graphsCount: 3,
-    papers: [
-      { id: "p1", title: "Attention Is All You Need", authors: ["Vaswani, A.", "Shazeer, N."], year: 2017, source: "arXiv:1706.03762", downloadUrl: "https://arxiv.org/abs/1706.03762" },
-      { id: "p2", title: "BERT: Pre-training of Deep Bidirectional Transformers", authors: ["Devlin, J.", "Chang, M."], year: 2019, source: "arXiv:1810.04805", downloadUrl: "https://arxiv.org/abs/1810.04805" },
-      { id: "p3", title: "Language Models are Few-Shot Learners", authors: ["Brown, T.", "Mann, B."], year: 2020, source: "arXiv:2005.14165", downloadUrl: "https://arxiv.org/abs/2005.14165" },
-    ],
-  },
-  {
-    id: "sess-002",
-    query: "RAG vs fine-tuning for domain-specific knowledge: a comparative analysis",
-    startedAt: new Date("2024-03-02T14:00:00"),
-    completedAt: new Date("2024-03-02T14:22:00"),
-    status: "completed",
-    sectionsCount: 4,
-    citationsCount: 15,
-    graphsCount: 2,
-    papers: [
-      { id: "p4", title: "Retrieval-Augmented Generation for Knowledge-Intensive NLP Tasks", authors: ["Lewis, P.", "Perez, E."], year: 2020, source: "arXiv:2005.11401", downloadUrl: "https://arxiv.org/abs/2005.11401" },
-      { id: "p5", title: "Chain-of-Thought Prompting Elicits Reasoning", authors: ["Wei, J.", "Wang, X."], year: 2022, source: "arXiv:2201.11903", downloadUrl: "https://arxiv.org/abs/2201.11903" },
-    ],
-  },
-  {
-    id: "sess-003",
-    query: "Multi-agent systems for automated scientific research workflows",
-    startedAt: new Date("2024-03-05T09:15:00"),
-    status: "running",
-    sectionsCount: 0,
-    citationsCount: 0,
-    graphsCount: 0,
-    papers: [
-      { id: "p6", title: "AutoGPT: Autonomous GPT-4", authors: ["Richards, T."], year: 2023, source: "GitHub" },
-    ],
-  },
-];
 
 const STATUS_STYLES: Record<string, string> = {
-  completed: "bg-agent-complete/20 text-agent-complete border-agent-complete/40",
-  running: "bg-agent-running/20 text-agent-running border-agent-running/40",
-  failed: "bg-agent-error/20 text-agent-error border-agent-error/40",
+  complete: "bg-green-500/20 text-green-400 border-green-500/40",
+  running:  "bg-yellow-500/20 text-yellow-400 border-yellow-500/40",
+  queued:   "bg-blue-500/20 text-blue-400 border-blue-500/40",
+  failed:   "bg-red-500/20 text-red-400 border-red-500/40",
 };
 
 export default function HistoryPage() {
   const navigate = useNavigate();
-  const [sessions, setSessions] = useState<ResearchSession[]>(DEMO_SESSIONS);
+  const [papers, setPapers] = useState<PaperSummary[]>([]);
+  const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
-  const [expandedSessions, setExpandedSessions] = useState<Set<string>>(new Set(["sess-003"])); // Running sessions expanded by default
-  const [copiedUrl, setCopiedUrl] = useState<string | null>(null);
+  const [expanded, setExpanded] = useState<Set<string>>(new Set());
 
-  const filtered = sessions.filter(s =>
-    !search || s.query.toLowerCase().includes(search.toLowerCase()) ||
-    s.papers.some(p => p.title.toLowerCase().includes(search.toLowerCase()))
-  );
-
-  const removeSession = (id: string) => {
-    setSessions(prev => prev.filter(s => s.id !== id));
-  };
-
-  const toggleExpand = (id: string) => {
-    setExpandedSessions(prev => {
-      const next = new Set(prev);
-      if (next.has(id)) {
-        next.delete(id);
-      } else {
-        next.add(id);
-      }
-      return next;
-    });
-  };
-
-  const formatDuration = (start: Date, end?: Date) => {
-    if (!end) return "—";
-    const diffMs = end.getTime() - start.getTime();
-    const mins = Math.floor(diffMs / 60000);
-    const secs = Math.floor((diffMs % 60000) / 1000);
-    return `${mins}m ${secs}s`;
-  };
-
-  const openPaper = (url?: string) => {
-    if (url) {
-      window.open(url, "_blank", "noopener,noreferrer");
+  const load = async () => {
+    setLoading(true);
+    try {
+      const data = await api.listPapers();
+      setPapers(data);
+    } catch {
+      // backend unreachable — show empty state
+    } finally {
+      setLoading(false);
     }
   };
 
-  const copyUrl = (url: string, paperId: string) => {
-    navigator.clipboard.writeText(url);
-    setCopiedUrl(paperId);
-    toast.success("URL copied to clipboard");
-    setTimeout(() => setCopiedUrl(null), 2000);
-  };
+  useEffect(() => { load(); }, []);
 
-  const totalPapers = sessions.reduce((acc, s) => acc + s.papers.length, 0);
-  const runningCount = sessions.filter(s => s.status === "running").length;
+  // Auto-refresh while any paper is running/queued
+  useEffect(() => {
+    const hasActive = papers.some(p => p.status === "running" || p.status === "queued");
+    if (!hasActive) return;
+    const t = setInterval(load, 8000);
+    return () => clearInterval(t);
+  }, [papers]);
+
+  const filtered = papers.filter(p =>
+    !search ||
+    p.name.toLowerCase().includes(search.toLowerCase()) ||
+    p.topic.toLowerCase().includes(search.toLowerCase())
+  );
+
+  const toggle = (id: string) =>
+    setExpanded(prev => { const n = new Set(prev); n.has(id) ? n.delete(id) : n.add(id); return n; });
+
+  const fmt = (iso?: string) => iso ? new Date(iso).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }) : "—";
+
+  const duration = (start?: string, end?: string) => {
+    if (!start || !end) return "—";
+    const ms = new Date(end).getTime() - new Date(start).getTime();
+    const m = Math.floor(ms / 60000), s = Math.floor((ms % 60000) / 1000);
+    return `${m}m ${s}s`;
+  };
 
   return (
     <div className="max-w-5xl mx-auto p-6">
@@ -137,200 +76,128 @@ export default function HistoryPage() {
         <div>
           <h1 className="font-display text-2xl font-bold text-foreground">Research History</h1>
           <p className="text-sm text-muted-foreground mt-1">
-            {sessions.length} sessions · {totalPapers} papers found
-            {runningCount > 0 && (
-              <span className="text-agent-running ml-2">· {runningCount} running</span>
+            {papers.length} papers · {papers.filter(p => p.status === "complete").length} complete
+            {papers.some(p => p.status === "running") && (
+              <span className="text-yellow-400 ml-2">· {papers.filter(p => p.status === "running").length} running</span>
             )}
           </p>
         </div>
-        <Button variant="default" size="sm" onClick={() => navigate("/")}>
-          <Plus className="w-4 h-4 mr-2" /> New Research
-        </Button>
+        <div className="flex gap-2">
+          <Button variant="outline" size="sm" onClick={load}>
+            <RefreshCw className="w-4 h-4 mr-2" /> Refresh
+          </Button>
+          <Button variant="default" size="sm" onClick={() => navigate("/")}>
+            <Plus className="w-4 h-4 mr-2" /> New Research
+          </Button>
+        </div>
       </div>
 
-      {/* Search */}
       <div className="relative mb-6">
         <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
         <input
           value={search}
           onChange={e => setSearch(e.target.value)}
-          placeholder="Search sessions or papers..."
+          placeholder="Search papers..."
           className="w-full bg-secondary border border-border rounded-lg pl-10 pr-4 py-2.5 text-sm font-display text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring"
         />
       </div>
 
-      {/* Sessions List */}
-      <div className="space-y-4">
-        {filtered.map((session, i) => {
-          const isExpanded = expandedSessions.has(session.id);
-          
-          return (
+      {loading ? (
+        <div className="text-center py-12 text-muted-foreground text-sm">Loading...</div>
+      ) : filtered.length === 0 ? (
+        <div className="text-center py-12">
+          <Clock className="w-10 h-10 text-muted-foreground mx-auto mb-3" />
+          <p className="text-sm text-muted-foreground">No papers yet</p>
+          <Button variant="outline" size="sm" className="mt-4" onClick={() => navigate("/")}>
+            Start Research
+          </Button>
+        </div>
+      ) : (
+        <div className="space-y-3">
+          {filtered.map((paper, i) => (
             <motion.div
-              key={session.id}
-              initial={{ opacity: 0, y: 10 }}
+              key={paper.paper_id}
+              initial={{ opacity: 0, y: 8 }}
               animate={{ opacity: 1, y: 0 }}
-              transition={{ delay: i * 0.05 }}
-              className={`bg-card border rounded-lg overflow-hidden transition-colors ${
-                session.status === "running" ? "border-agent-running/50" : "border-border"
+              transition={{ delay: i * 0.04 }}
+              className={`bg-card border rounded-lg overflow-hidden ${
+                paper.status === "running" ? "border-yellow-500/40" : "border-border"
               }`}
             >
-              {/* Session Header */}
-              <div 
+              <div
                 className="p-5 cursor-pointer hover:bg-muted/30 transition-colors"
-                onClick={() => toggleExpand(session.id)}
+                onClick={() => toggle(paper.paper_id)}
               >
                 <div className="flex items-start justify-between gap-4">
                   <div className="flex-1 min-w-0">
                     <div className="flex items-center gap-2 mb-2">
-                      <span className={`text-[10px] font-mono uppercase px-2 py-0.5 rounded-full border flex items-center gap-1 ${STATUS_STYLES[session.status]}`}>
-                        {session.status === "running" && (
-                          <RefreshCw className="w-3 h-3 animate-spin" />
-                        )}
-                        {session.status}
+                      <span className={`text-[10px] font-mono uppercase px-2 py-0.5 rounded-full border flex items-center gap-1 ${STATUS_STYLES[paper.status] ?? STATUS_STYLES.failed}`}>
+                        {paper.status === "running" && <RefreshCw className="w-3 h-3 animate-spin" />}
+                        {paper.status}
                       </span>
-                      <span className="text-[10px] font-mono text-muted-foreground">
-                        {session.id}
-                      </span>
+                      <span className="text-[10px] font-mono text-muted-foreground truncate max-w-[200px]">{paper.paper_id}</span>
                     </div>
-                    <h3 className="font-display font-semibold text-sm text-foreground mb-2">
-                      {session.query}
-                    </h3>
-
-                    {/* Stats */}
-                    <div className="flex items-center gap-4 text-[10px] font-mono text-muted-foreground flex-wrap">
-                      <span className="flex items-center gap-1">
-                        <Clock className="w-3 h-3" />
-                        {session.startedAt.toLocaleDateString()} {session.startedAt.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
-                      </span>
-                      <span>Duration: {formatDuration(session.startedAt, session.completedAt)}</span>
-                      <span className="flex items-center gap-1 text-primary">
-                        <FileText className="w-3 h-3" />
-                        {session.papers.length} papers
-                      </span>
-                      {session.status === "completed" && (
+                    <h3 className="font-display font-semibold text-sm text-foreground mb-1">{paper.name}</h3>
+                    <p className="text-xs text-muted-foreground truncate">{paper.topic}</p>
+                    <div className="flex items-center gap-4 mt-2 text-[10px] font-mono text-muted-foreground flex-wrap">
+                      <span className="flex items-center gap-1"><Clock className="w-3 h-3" />{fmt(paper.created_at)}</span>
+                      {paper.status === "complete" && (
                         <>
-                          <span>{session.sectionsCount} sections</span>
-                          <span>{session.citationsCount} citations</span>
-                          <span className="flex items-center gap-1">
-                            <BarChart3 className="w-3 h-3" />
-                            {session.graphsCount} graphs
-                          </span>
+                          <span>Duration: {duration(paper.created_at, paper.completed_at)}</span>
+                          <span className="flex items-center gap-1"><FileText className="w-3 h-3" />{paper.word_count?.toLocaleString() ?? "?"} words</span>
+                          <span>{paper.citation_count} citations</span>
                         </>
                       )}
                     </div>
                   </div>
-
                   <div className="flex items-center gap-2 shrink-0">
-                    {session.status === "completed" && (
+                    {paper.status === "complete" && (
                       <Button
                         variant="outline"
                         size="sm"
-                        onClick={e => { e.stopPropagation(); navigate(`/output/${session.id}`); }}
+                        onClick={e => { e.stopPropagation(); navigate(`/output/${paper.paper_id}`); }}
                       >
-                        View Output
+                        <ExternalLink className="w-3.5 h-3.5 mr-1" /> View Paper
                       </Button>
                     )}
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      className="h-8 w-8"
-                      onClick={e => { e.stopPropagation(); removeSession(session.id); }}
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </Button>
-                    <motion.div
-                      animate={{ rotate: isExpanded ? 90 : 0 }}
-                      transition={{ duration: 0.2 }}
-                    >
+                    <motion.div animate={{ rotate: expanded.has(paper.paper_id) ? 90 : 0 }} transition={{ duration: 0.2 }}>
                       <ChevronRight className="w-4 h-4 text-muted-foreground" />
                     </motion.div>
                   </div>
                 </div>
               </div>
 
-              {/* Papers List (Expandable) */}
               <AnimatePresence>
-                {isExpanded && session.papers.length > 0 && (
+                {expanded.has(paper.paper_id) && (
                   <motion.div
                     initial={{ height: 0, opacity: 0 }}
                     animate={{ height: "auto", opacity: 1 }}
                     exit={{ height: 0, opacity: 0 }}
-                    transition={{ duration: 0.2 }}
-                    className="border-t border-border bg-muted/20"
+                    className="border-t border-border bg-muted/20 px-5 py-4"
                   >
-                    <div className="p-4">
-                      <div className="text-xs font-mono text-muted-foreground uppercase tracking-wider mb-3 flex items-center gap-2">
-                        <FileText className="w-3.5 h-3.5" />
-                        Papers Found ({session.papers.length})
-                      </div>
-                      <div className="space-y-2">
-                        {session.papers.map(paper => (
-                          <div
-                            key={paper.id}
-                            className="flex items-center justify-between gap-3 p-3 bg-card rounded-md border border-border hover:border-primary/30 transition-colors group"
-                          >
-                            <div className="flex-1 min-w-0">
-                              <h4 
-                                className={`font-display text-sm text-foreground truncate ${paper.downloadUrl ? "cursor-pointer hover:text-primary" : ""}`}
-                                onClick={() => openPaper(paper.downloadUrl)}
-                                title={paper.downloadUrl ? "Click to open" : undefined}
-                              >
-                                {paper.title}
-                              </h4>
-                              <p className="text-[10px] font-mono text-muted-foreground">
-                                {paper.authors.slice(0, 2).join(", ")}{paper.authors.length > 2 ? " et al." : ""} · {paper.year} · {paper.source}
-                              </p>
-                            </div>
-                            <div className="flex items-center gap-1 shrink-0">
-                              {paper.downloadUrl && (
-                                <>
-                                  <Button
-                                    variant="ghost"
-                                    size="icon"
-                                    className="h-7 w-7 opacity-0 group-hover:opacity-100 transition-opacity"
-                                    onClick={() => copyUrl(paper.downloadUrl!, paper.id)}
-                                    title="Copy URL"
-                                  >
-                                    {copiedUrl === paper.id ? (
-                                      <Check className="w-3.5 h-3.5 text-primary" />
-                                    ) : (
-                                      <Copy className="w-3.5 h-3.5" />
-                                    )}
-                                  </Button>
-                                  <Button
-                                    variant="ghost"
-                                    size="icon"
-                                    className="h-7 w-7"
-                                    onClick={() => openPaper(paper.downloadUrl)}
-                                    title="Open in new tab"
-                                  >
-                                    <ExternalLink className="w-3.5 h-3.5" />
-                                  </Button>
-                                </>
-                              )}
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
+                    <p className="text-xs font-mono text-muted-foreground">
+                      Paper ID: <span className="text-foreground">{paper.paper_id}</span>
+                    </p>
+                    <p className="text-xs font-mono text-muted-foreground mt-1">
+                      Topic: <span className="text-foreground">{paper.topic}</span>
+                    </p>
+                    {paper.status === "complete" && (
+                      <Button
+                        variant="default"
+                        size="sm"
+                        className="mt-3"
+                        onClick={() => navigate(`/output/${paper.paper_id}`)}
+                      >
+                        Open Full Paper →
+                      </Button>
+                    )}
                   </motion.div>
                 )}
               </AnimatePresence>
             </motion.div>
-          );
-        })}
-
-        {filtered.length === 0 && (
-          <div className="text-center py-12">
-            <Clock className="w-10 h-10 text-muted-foreground mx-auto mb-3" />
-            <p className="text-sm text-muted-foreground font-display">No research sessions yet</p>
-            <p className="text-xs text-muted-foreground mt-1">Start a research query from the Dashboard</p>
-            <Button variant="outline" size="sm" className="mt-4" onClick={() => navigate("/")}>
-              <Play className="w-4 h-4 mr-2" /> Start Research
-            </Button>
-          </div>
-        )}
-      </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 }
