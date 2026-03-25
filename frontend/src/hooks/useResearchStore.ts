@@ -215,7 +215,7 @@ export function useResearchStore() {
     }
   }, [apiKeys]);
 
-  const sendMessage = useCallback((content: string) => {
+  const sendMessage = useCallback((content: string, fileIds: string[] = [], graphIds: string[] = []) => {
     const userMsg: ChatMessage = { id: Date.now().toString(), role: "user", content, timestamp: new Date() };
     setMessages(prev => [...prev, userMsg]);
     setIsProcessing(true);
@@ -239,10 +239,13 @@ export function useResearchStore() {
       paper_type: "research_paper",
       citation_style: "apa",
       quality_level: "standard",
+      file_ids: fileIds,
+      graph_ids: graphIds,
     }).then(({ paper_id, name: paper_name, estimated_minutes }) => {
+      const hasUploads = fileIds.length > 0 || graphIds.length > 0;
       addMessage({
         role: "brain",
-        content: `✅ **Research started!** "${paper_name}"\nEstimated time: ~${estimated_minutes} minutes.\n\nAgents are now working — watch the pipeline update in real time.`,
+        content: `✅ **Research started!** "${paper_name}"\nEstimated time: ~${estimated_minutes} minutes.${hasUploads ? `\n\n📎 Analyzing ${fileIds.length} PDF${fileIds.length !== 1 ? "s" : ""}${graphIds.length > 0 ? ` + ${graphIds.length} image${graphIds.length !== 1 ? "s" : ""}` : ""} alongside academic databases.` : "\n\nAgents are now working — watch the pipeline update in real time."}`,
         agentSource: "Brain",
       });
 

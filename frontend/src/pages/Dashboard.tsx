@@ -59,7 +59,7 @@ export default function Dashboard() {
           </p>
         </div>
         <div className="flex-1 overflow-hidden">
-          <ChatPanel messages={messages} isProcessing={isProcessing} onSend={sendMessage} />
+          <ChatPanel messages={messages} isProcessing={isProcessing} onSend={(msg, fileIds, graphIds) => sendMessage(msg, fileIds, graphIds)} />
         </div>
       </div>
     </div>

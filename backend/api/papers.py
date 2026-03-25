@@ -254,8 +254,8 @@ async def export_paper(
     current_user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    if fmt not in ("docx", "pdf", "latex", "markdown"):
-        raise HTTPException(status_code=400, detail="Format must be one of: docx, pdf, latex, markdown")
+    if fmt not in ("docx", "pdf", "latex", "markdown", "zip"):
+        raise HTTPException(status_code=400, detail="Format must be one of: docx, pdf, latex, markdown, zip")
 
     result = await db.execute(select(Paper).where(Paper.id == paper_id))
     paper = result.scalar_one_or_none()
@@ -266,9 +266,12 @@ async def export_paper(
     if paper.status != "complete":
         raise HTTPException(status_code=400, detail="Paper not complete yet")
 
-    content, content_type = export(paper.result_json or {}, fmt)
-    ext = "tex" if fmt == "latex" else fmt
-    filename = f"paper_{paper_id[:8]}.{ext}"
+    content, content_type = export(paper.result_json or {}, fmt, paper.name or "paper")
+    if fmt == "zip":
+        ext = "zip"
+    else:
+        ext = "tex" if fmt == "latex" else fmt
+    filename = f"{(paper.name or 'paper').replace(' ', '_')[:30]}.{ext}"
 
     return Response(
         content=content,

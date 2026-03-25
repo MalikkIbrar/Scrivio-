@@ -156,7 +156,7 @@ export const api = {
   }>> =>
     fetch(`${API_BASE}/api/v1/papers`, {
       headers: authHeader(),
-    }).then(handleResponse),
+    }).then(handleResponse<Array<{ paper_id: string; name: string; topic: string; status: string; word_count?: number; citation_count: number; created_at?: string; completed_at?: string }>>),
 
   getPaper: (paperId: string): Promise<PaperResult> =>
     fetch(`${API_BASE}/api/v1/papers/${paperId}`, {
@@ -170,7 +170,7 @@ export const api = {
       body: JSON.stringify({ section_title: sectionTitle, instructions }),
     }).then(handleResponse<{ section_title: string; content: string }>),
 
-  exportPaper: async (paperId: string, format: "docx" | "pdf" | "latex" | "markdown"): Promise<void> => {
+  exportPaper: async (paperId: string, format: "docx" | "pdf" | "latex" | "markdown" | "zip"): Promise<void> => {
     const res = await fetch(`${API_BASE}/api/v1/papers/${paperId}/export/${format}`, {
       headers: authHeader(),
     });

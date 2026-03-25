@@ -4,7 +4,7 @@ import { motion, AnimatePresence } from "framer-motion";
 import ReactMarkdown from "react-markdown";
 import {
   ArrowLeft, Download, Copy, Check, BookOpen, Quote, BarChart3,
-  Loader2, Pencil, X, Save, Sparkles, RotateCcw,
+  Loader2, Pencil, X, Save, Sparkles, RotateCcw, FolderArchive,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useResearchStore } from "@/hooks/useResearchStore";
@@ -58,7 +58,7 @@ export default function OutputPage() {
     setTimeout(() => setCopied(false), 2000);
   };
 
-  const handleExport = async (format: "docx" | "pdf" | "latex" | "markdown") => {
+  const handleExport = async (format: "docx" | "pdf" | "latex" | "markdown" | "zip") => {
     if (!sessionId) return;
     try {
       await api.exportPaper(sessionId, format);
@@ -205,6 +205,9 @@ export default function OutputPage() {
           </Button>
           <Button variant="default" size="sm" onClick={() => handleExport("markdown")}>
             <Download className="w-4 h-4 mr-1" /> Markdown
+          </Button>
+          <Button variant="outline" size="sm" onClick={() => handleExport("zip")} className="border-primary/50 text-primary hover:bg-primary/10">
+            <FolderArchive className="w-4 h-4 mr-1" /> Project ZIP
           </Button>
         </div>
       </div>
