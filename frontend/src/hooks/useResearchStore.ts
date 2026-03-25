@@ -84,6 +84,9 @@ export function useResearchStore() {
   const [connectionStatus, setConnectionStatus] = useState<ConnectionStatus>("disconnected");
   const [lastResult, setLastResult] = useState<WsPipelineCompleteMsg["result"] | null>(null);
   const [currentPaper, setCurrentPaper] = useState<PaperResult | null>(null);
+  const [activePaperId, setActivePaperId] = useState<string | null>(null);
+  const stopStreamRef = useRef<(() => void) | null>(null);
+  const pollIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   const addMessage = useCallback((msg: Omit<ChatMessage, "id" | "timestamp">) => {
     setMessages(prev => [...prev, { ...msg, id: Date.now().toString() + Math.random(), timestamp: new Date() }]);
@@ -215,6 +218,21 @@ export function useResearchStore() {
     }
   }, [apiKeys]);
 
+  const cancelPaper = useCallback(async () => {
+    if (!activePaperId) return;
+    try {
+      await api.cancelPaper(activePaperId);
+    } catch { /* ignore — paper may have already completed */ }
+    // Clean up frontend state regardless
+    if (stopStreamRef.current) { stopStreamRef.current(); stopStreamRef.current = null; }
+    if (pollIntervalRef.current) { clearInterval(pollIntervalRef.current); pollIntervalRef.current = null; }
+    setIsProcessing(false);
+    setActivePaperId(null);
+    setAgents(DEFAULT_AGENTS);
+    addMessage({ role: "system", content: "⏹ Research cancelled." });
+    toast({ title: "Cancelled", description: "Paper generation stopped." });
+  }, [activePaperId, addMessage]);
+
   const sendMessage = useCallback((content: string, fileIds: string[] = [], graphIds: string[] = []) => {
     const userMsg: ChatMessage = { id: Date.now().toString(), role: "user", content, timestamp: new Date() };
     setMessages(prev => [...prev, userMsg]);
@@ -250,6 +268,7 @@ export function useResearchStore() {
       });
 
       // Immediately show Brain card as pending/queued
+      setActivePaperId(paper_id);
       setAgents(prev => prev.map(a =>
         a.id === "brain" ? { ...a, status: "pending", lastMessage: "Queued — waiting for worker...", progress: 0 } : a
       ));
@@ -321,6 +340,8 @@ export function useResearchStore() {
         },
       );
 
+      stopStreamRef.current = stopStream;
+
       // Poll every 5s — show queued/running state, rotate hints, detect completion
       const WORKING_HINTS: Record<string, string[]> = {
         "web-searcher":   ["Querying Semantic Scholar...", "Searching arXiv...", "Checking CrossRef...", "Scanning PubMed...", "Enriching DOIs..."],
@@ -334,6 +355,7 @@ export function useResearchStore() {
       const hintCounters: Record<string, number> = {};
 
       const pollInterval = setInterval(async () => {
+        pollIntervalRef.current = pollInterval;
         // Rotate working hint on currently active agent card
         setAgents(prev => prev.map(a => {
           if (a.status !== "running") return a;
@@ -407,7 +429,9 @@ export function useResearchStore() {
     sessionId: ws.sessionId,
     lastResult,
     currentPaper,
+    activePaperId,
     sendMessage,
+    cancelPaper,
     updateApiKey,
     connectBackend,
     disconnectBackend,

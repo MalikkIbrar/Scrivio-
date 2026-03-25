@@ -144,6 +144,12 @@ export const api = {
     return () => controller.abort();
   },
 
+  cancelPaper: (paperId: string): Promise<{ status: string; paper_id: string }> =>
+    fetch(`${API_BASE}/api/v1/papers/${paperId}`, {
+      method: "DELETE",
+      headers: authHeader(),
+    }).then(handleResponse<{ status: string; paper_id: string }>),
+
   listPapers: (): Promise<Array<{
     paper_id: string;
     name: string;

@@ -132,6 +132,34 @@ async def create_paper(
     )
 
 
+@router.delete("/{paper_id}")
+async def cancel_paper(
+    paper_id: str,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Cancel a running or queued paper and refund the credit."""
+    result = await db.execute(select(Paper).where(Paper.id == paper_id))
+    paper = result.scalar_one_or_none()
+    if not paper:
+        raise HTTPException(status_code=404, detail="Paper not found")
+    if paper.user_id != current_user["sub"]:
+        raise HTTPException(status_code=403, detail="Forbidden")
+    if paper.status not in ("queued", "running"):
+        raise HTTPException(status_code=400, detail="Only queued or running papers can be cancelled")
+
+    paper.status = "failed"
+    paper.error_message = "Cancelled by user"
+
+    # Refund credit
+    from backend.services.credit_service import get_or_create_user
+    user = await get_or_create_user(current_user["sub"], db)
+    user.credits_remaining += 1
+    await db.flush()
+
+    return {"status": "cancelled", "paper_id": paper_id}
+
+
 @router.get("/{paper_id}/stream")
 async def stream_paper(
     paper_id: str,

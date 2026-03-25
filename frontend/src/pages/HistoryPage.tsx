@@ -1,9 +1,10 @@
 import { useState, useEffect } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { Clock, FileText, ChevronRight, Trash2, Search, Plus, RefreshCw, ExternalLink } from "lucide-react";
+import { Clock, FileText, ChevronRight, Search, Plus, RefreshCw, ExternalLink, StopCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useNavigate } from "react-router-dom";
 import { api } from "@/api/client";
+import { toast } from "@/hooks/use-toast";
 
 interface PaperSummary {
   paper_id: string;
@@ -158,6 +159,24 @@ export default function HistoryPage() {
                         onClick={e => { e.stopPropagation(); navigate(`/output/${paper.paper_id}`); }}
                       >
                         <ExternalLink className="w-3.5 h-3.5 mr-1" /> View Paper
+                      </Button>
+                    )}
+                    {(paper.status === "running" || paper.status === "queued") && (
+                      <Button
+                        variant="destructive"
+                        size="sm"
+                        onClick={async e => {
+                          e.stopPropagation();
+                          try {
+                            await api.cancelPaper(paper.paper_id);
+                            toast({ title: "Cancelled", description: "Paper generation stopped. Credit refunded." });
+                            load();
+                          } catch (err) {
+                            toast({ title: "Cancel failed", description: err instanceof Error ? err.message : "Unknown error", variant: "destructive" });
+                          }
+                        }}
+                      >
+                        <StopCircle className="w-3.5 h-3.5 mr-1" /> Cancel
                       </Button>
                     )}
                     <motion.div animate={{ rotate: expanded.has(paper.paper_id) ? 90 : 0 }} transition={{ duration: 0.2 }}>

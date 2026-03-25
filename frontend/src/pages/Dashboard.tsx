@@ -3,10 +3,10 @@ import ChatPanel from "@/components/ChatPanel";
 import ConnectionBadge from "@/components/ConnectionBadge";
 import { useResearchStore } from "@/hooks/useResearchStore";
 import { Button } from "@/components/ui/button";
-import { Plug, Unplug } from "lucide-react";
+import { Plug, Unplug, StopCircle } from "lucide-react";
 
 export default function Dashboard() {
-  const { agents, messages, isProcessing, sendMessage, connectionStatus, sessionId, connectBackend, disconnectBackend } = useResearchStore();
+  const { agents, messages, isProcessing, sendMessage, connectionStatus, sessionId, connectBackend, disconnectBackend, cancelPaper } = useResearchStore();
 
   const runningCount = agents.filter(a => a.status === "running").length;
   const completeCount = agents.filter(a => a.status === "complete").length;
@@ -24,6 +24,11 @@ export default function Dashboard() {
           </div>
           <div className="flex items-center gap-2">
             <ConnectionBadge status={connectionStatus} sessionId={sessionId} />
+            {isProcessing && (
+              <Button variant="destructive" size="sm" onClick={cancelPaper}>
+                <StopCircle className="w-3.5 h-3.5 mr-1" /> Cancel
+              </Button>
+            )}
             {connectionStatus === "connected" ? (
               <Button variant="outline" size="sm" onClick={disconnectBackend}>
                 <Unplug className="w-3.5 h-3.5 mr-1" /> Disconnect
