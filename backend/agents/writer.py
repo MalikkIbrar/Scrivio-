@@ -8,11 +8,11 @@ from backend.config import settings
 logger = get_logger(__name__)
 
 CITATION_RULE = """CITATION RULE — ABSOLUTE AND NON-NEGOTIABLE:
-Every factual claim must be supported by a source from the research_findings provided.
-Use the available sources to support claims — they are real, verified papers.
-NEVER invent author names, journal titles, DOIs, years, or page numbers.
-A fabricated citation is academic fraud. It is strictly forbidden.
-Only write [CITATION NEEDED] if a claim is highly specific and genuinely has NO matching source in the list provided."""
+Every factual claim must be supported by a source from the provided list below.
+Use ONLY the authors, years, and titles from the list — never invent any.
+Format in-text citations correctly (e.g. Author et al., Year).
+DO NOT include a References or Bibliography section in your output — that is generated separately.
+DO NOT write [CITATION NEEDED] if a relevant source exists in the list."""
 
 
 def _build_system_prompt(state: PaperState) -> str:
@@ -35,19 +35,25 @@ async def _write_section_groq(llm, section: dict, state: PaperState, sources_tex
     key_points = section.get("key_points", [])
     title = section.get("section_title", "")
 
-    # Handle references section specially
+    # Handle references section specially — build from structured data, never LLM
     if title.lower() in ("references", "bibliography"):
         citations = state.get("citations", [])
         lines = []
         for i, c in enumerate(citations, 1):
-            authors = ", ".join(c.get("authors", []))
-            year = c.get("year", "")
-            t = c.get("title", "")
-            url = c.get("url", "")
+            authors_list = c.get("authors") or []
+            if not authors_list:
+                authors_str = "Unknown Author"
+            elif len(authors_list) <= 3:
+                authors_str = ", ".join(authors_list[:-1] + ["& " + authors_list[-1]]) if len(authors_list) > 1 else authors_list[0]
+            else:
+                authors_str = ", ".join(authors_list[:3]) + " et al."
+            year = c.get("year") or "n.d."
+            t = c.get("title") or "Untitled"
             doi = c.get("doi", "")
-            ref = f"[{i}] {authors} ({year}). {t}."
-            if doi:
-                ref += f" DOI: {doi}"
+            url = c.get("url", "")
+            ref = f"[{i}] {authors_str} ({year}). {t}."
+            if doi and doi.startswith("10."):
+                ref += f" https://doi.org/{doi}"
             elif url:
                 ref += f" {url}"
             lines.append(ref)
@@ -56,7 +62,8 @@ async def _write_section_groq(llm, section: dict, state: PaperState, sources_tex
     user_msg = f"""Write the '{title}' section of an academic {state['paper_type']}.
 Target length: {target_words} words.
 Key points to cover: {', '.join(key_points) if key_points else 'as appropriate'}
-Available sources (use these for citations, do not invent others):
+DO NOT include a References or Bibliography list at the end. Cite inline only (e.g. Author et al., Year).
+Available sources — use ONLY these, never invent author names or years:
 {sources_text[:2000]}"""
 
     # Split large sections
@@ -83,9 +90,13 @@ async def run_writer(state: PaperState) -> dict:
     logger.info("agent_started", agent="writer", paper_id=state["paper_id"])
     try:
         sources = state.get("research_findings", {}).get("sources", [])
+        # Full citation data so the model never has to guess author names or years
         sources_text = "\n".join(
-            f"- {s.get('title','(no title)')} ({s.get('year','')}) by {', '.join((s.get('authors') or [])[:2])}: {s.get('abstract','')[:150]}"
-            for s in sources
+            f"- [{i}] {', '.join((s.get('authors') or [])[:3])} ({s.get('year','n.d.')}). "
+            f"\"{s.get('title','')}\". "
+            f"{'DOI: ' + s.get('doi') if s.get('doi') else s.get('url','')}"
+            f" | Abstract: {s.get('abstract','')[:120]}"
+            for i, s in enumerate(sources, 1)
         )
 
         # Use DeepSeek for standard and publication_ready; Groq only for quick_draft
@@ -111,10 +122,32 @@ async def run_writer(state: PaperState) -> dict:
             title = section.get("section_title", "")
             if use_deepseek:
                 if title.lower() in ("references", "bibliography"):
-                    content = "\n".join(
-                        f"[{i}] {', '.join(c.get('authors', []))} ({c.get('year', '')}). {c.get('title', '')}. {c.get('url', '')}"
-                        for i, c in enumerate(state.get("citations", []), 1)
-                    )
+                    # Build clean references from structured citation data
+                    lines = []
+                    for i, c in enumerate(state.get("citations", []), 1):
+                        authors_list = c.get("authors") or []
+                        # Format: Last, F., Last, F., & Last, F.
+                        if not authors_list:
+                            authors_str = "Unknown Author"
+                        elif len(authors_list) == 1:
+                            authors_str = authors_list[0]
+                        elif len(authors_list) <= 3:
+                            authors_str = ", ".join(authors_list[:-1]) + ", & " + authors_list[-1]
+                        else:
+                            authors_str = ", ".join(authors_list[:3]) + " et al."
+
+                        year = c.get("year") or "n.d."
+                        t = c.get("title") or "Untitled"
+                        doi = c.get("doi", "")
+                        url = c.get("url", "")
+
+                        ref = f"[{i}] {authors_str} ({year}). {t}."
+                        if doi and doi.startswith("10."):
+                            ref += f" https://doi.org/{doi}"
+                        elif url:
+                            ref += f" {url}"
+                        lines.append(ref)
+                    content = "\n".join(lines)
                 else:
                     target_words = section.get("target_words", 500)
                     key_points = section.get("key_points", [])
@@ -129,11 +162,13 @@ async def run_writer(state: PaperState) -> dict:
                                 {"role": "user", "content": (
                                     f"Write the '{title}' section (~{target_words} words).\n"
                                     f"Key points: {', '.join(key_points) if key_points else 'as appropriate'}\n"
-                                    f"You MUST cite from these sources — do NOT write [CITATION NEEDED] if a source below is relevant:\n{sources_text[:1500]}"
+                                    f"DO NOT include a References or Bibliography list at the end.\n"
+                                    f"Cite inline only (e.g. Author et al., Year).\n"
+                                    f"Available sources — use ONLY these, never invent:\n{sources_text[:2000]}"
                                 )},
                             ],
                             temperature=0.7,
-                            max_tokens=1200,
+                            max_tokens=2000,
                         )
                         content = resp.choices[0].message.content
                     else:
@@ -156,11 +191,13 @@ async def run_writer(state: PaperState) -> dict:
                                         f"Write part {chunk_num}/{total_chunks} of the '{title}' section "
                                         f"(~{this_chunk} words).{continuation}\n"
                                         f"Key points: {', '.join(key_points) if key_points else 'as appropriate'}\n"
-                                        f"You MUST cite from these sources — do NOT write [CITATION NEEDED] if a source below is relevant:\n{sources_text[:1500]}"
+                                        f"DO NOT include a References or Bibliography list at the end.\n"
+                                        f"Cite inline only (e.g. Author et al., Year).\n"
+                                        f"Available sources — use ONLY these, never invent:\n{sources_text[:2000]}"
                                     )},
                                 ],
                                 temperature=0.7,
-                                max_tokens=1200,
+                                max_tokens=2500,
                             )
                             chunk_text = resp.choices[0].message.content
                             parts.append(chunk_text)
@@ -187,11 +224,13 @@ async def run_writer(state: PaperState) -> dict:
                                 {"role": "user", "content": (
                                     f"Write the '{title}' section (~{section.get('target_words', 500)} words).\n"
                                     f"Key points: {', '.join(section.get('key_points', [])) or 'as appropriate'}\n"
-                                    f"You MUST cite from these sources — do NOT write [CITATION NEEDED] if a source below is relevant:\n{sources_text[:1500]}"
+                                    f"DO NOT include a References or Bibliography list at the end.\n"
+                                    f"Cite inline only (e.g. Author et al., Year).\n"
+                                    f"Available sources — use ONLY these, never invent:\n{sources_text[:2000]}"
                                 )},
                             ],
                             temperature=0.7,
-                            max_tokens=1200,
+                            max_tokens=2000,
                         )
                         content = resp.choices[0].message.content
                     else:

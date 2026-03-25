@@ -97,6 +97,23 @@ def generate_paper_task(self, paper_id: str, initial_state_dict: dict):
 
         word_count = len(final_state.get("final_paper", "").split())
 
+        # Post-process: remove duplicate reference blocks from final paper
+        import re as _re
+        final_paper = final_state.get("final_paper", "")
+        # Keep only the LAST occurrence of a References/Bibliography block
+        ref_pattern = _re.compile(
+            r'(\n{1,2}(?:#{1,3}\s*)?(?:References|Bibliography)\s*\n(?:(?:\[\d+\][^\n]*\n?)+|\n)*)',
+            _re.IGNORECASE
+        )
+        ref_matches = list(ref_pattern.finditer(final_paper))
+        if len(ref_matches) > 1:
+            # Remove all but the last
+            for m in reversed(ref_matches[:-1]):
+                final_paper = final_paper[:m.start()] + final_paper[m.end():]
+            final_state = dict(final_state)
+            final_state["final_paper"] = final_paper
+            word_count = len(final_paper.split())
+
         # Update DB using sync SQLAlchemy
         sync_url = settings.DATABASE_URL.replace("sqlite+aiosqlite", "sqlite")
         engine = create_engine(sync_url)

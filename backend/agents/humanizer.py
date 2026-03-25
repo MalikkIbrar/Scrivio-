@@ -1,3 +1,4 @@
+import re
 from openai import AsyncOpenAI
 from backend.graph.state import PaperState
 from backend.utils.logger import get_logger
@@ -21,18 +22,43 @@ async def run_humanizer(state: PaperState) -> dict:
         )
 
         draft = state.get("current_draft", "")
+
+        # Strip any stray inline reference blocks the writer may have appended
+        # (lines starting with [1], [2] etc. outside the dedicated References section)
+        import re
+        def _strip_inline_refs(text: str) -> str:
+            """Remove reference list blocks that appear inside body sections."""
+            # Match blocks like "\n\nReferences\n[1] ..." or "\n\n[1] Author..."
+            text = re.sub(r'\n{1,2}(?:References|Bibliography)\n(?:\[\d+\][^\n]+\n?)+', '', text, flags=re.IGNORECASE)
+            return text
+
         paragraphs = draft.split("\n\n")
         humanized_parts = []
+        in_references = False
 
         for para in paragraphs:
-            # Only rewrite substantive paragraphs (> 50 words), skip headings and figure tags
-            if len(para.split()) > 50 and not para.startswith("#") and not para.startswith("[FIGURE"):
+            # Detect References section header — don't humanize it
+            if re.match(r'^#{0,3}\s*(References|Bibliography)\s*$', para.strip(), re.IGNORECASE):
+                in_references = True
+                humanized_parts.append(para)
+                continue
+
+            # Don't humanize reference list entries or headings
+            if in_references or para.startswith("#") or para.startswith("[FIGURE") or re.match(r'^\[\d+\]', para.strip()):
+                humanized_parts.append(para)
+                continue
+
+            in_references = False  # reset if we hit a new section header
+
+            # Only rewrite substantive paragraphs (> 50 words)
+            if len(para.split()) > 50:
+            if len(para.split()) > 50:
                 try:
                     resp = await client.chat.completions.create(
                         model="deepseek-chat",
                         messages=[
                             {"role": "system", "content": HUMANIZE_PROMPT},
-                            {"role": "user", "content": para[:2000]},  # cap per-paragraph input
+                            {"role": "user", "content": para[:2000]},
                         ],
                         temperature=0.8,
                         max_tokens=800,
