@@ -85,8 +85,14 @@ export function useResearchStore() {
   const [lastResult, setLastResult] = useState<WsPipelineCompleteMsg["result"] | null>(null);
   const [currentPaper, setCurrentPaper] = useState<PaperResult | null>(null);
   const [activePaperId, setActivePaperId] = useState<string | null>(null);
+  const [activityLog, setActivityLog] = useState<Array<{ time: string; agent: string; msg: string; type: "event"|"hint"|"complete"|"error" }>>([]);
   const stopStreamRef = useRef<(() => void) | null>(null);
   const pollIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  const pushLog = useCallback((agent: string, msg: string, type: "event"|"hint"|"complete"|"error" = "hint") => {
+    const time = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+    setActivityLog(prev => [...prev.slice(-49), { time, agent, msg, type }]);
+  }, []);
 
   const addMessage = useCallback((msg: Omit<ChatMessage, "id" | "timestamp">) => {
     setMessages(prev => [...prev, { ...msg, id: Date.now().toString() + Math.random(), timestamp: new Date() }]);
@@ -269,6 +275,7 @@ export function useResearchStore() {
 
       // Immediately show Brain card as pending/queued
       setActivePaperId(paper_id);
+      setActivityLog([]);  // clear log for new paper
       setAgents(prev => prev.map(a =>
         a.id === "brain" ? { ...a, status: "pending", lastMessage: "Queued — waiting for worker...", progress: 0 } : a
       ));
@@ -295,6 +302,9 @@ export function useResearchStore() {
             if (a.status === "running" && a.id !== agentId) return { ...a, status: "complete" };
             return a;
           }));
+
+          // Log every SSE event
+          pushLog(data.agent, data.message, "event");
 
           // Post a chat message when a new agent starts (not duplicates)
           if (data.agent !== lastAgentRef.current) {
@@ -363,7 +373,9 @@ export function useResearchStore() {
           if (!hints) return a;
           const idx = (hintCounters[a.id] ?? 0) % hints.length;
           hintCounters[a.id] = idx + 1;
-          return { ...a, lastMessage: hints[idx] };
+          const hint = hints[idx];
+          pushLog(a.id, hint, "hint");
+          return { ...a, lastMessage: hint };
         }));
 
         // Check DB status
@@ -379,6 +391,7 @@ export function useResearchStore() {
                 ? { ...a, status: "pending", lastMessage: "Queued — waiting for worker...", progress: 2 }
                 : a);
             });
+            pushLog("brain", "Queued — waiting for worker...", "hint");
           } else if (paper.status === "running") {
             // Worker picked it up — show Brain as running if SSE hasn't fired yet
             setAgents(prev => {
@@ -388,11 +401,13 @@ export function useResearchStore() {
                 ? { ...a, status: "running", lastMessage: "Pipeline starting...", progress: 5 }
                 : a);
             });
+            pushLog("brain", "Worker picked up task — pipeline starting...", "event");
           } else if (paper.status === "complete") {
             clearInterval(pollInterval);
             stopStream();
             setCurrentPaper(paper);
             setIsProcessing(false);
+            pushLog("brain", `Paper complete — ${paper.word_count?.toLocaleString()} words`, "complete");
             setTimeout(() => setAgents(DEFAULT_AGENTS), 2000);
             setMessages(prev => {
               const alreadyComplete = prev.some(m => m.content.includes("Paper complete"));
@@ -408,6 +423,7 @@ export function useResearchStore() {
           } else if (paper.status === "failed") {
             clearInterval(pollInterval);
             stopStream();
+            pushLog("brain", "Pipeline failed", "error");
             addMessage({ role: "system", content: `❌ Pipeline failed. Please try again.` });
             setIsProcessing(false);
             setAgents(DEFAULT_AGENTS);
@@ -430,6 +446,7 @@ export function useResearchStore() {
     lastResult,
     currentPaper,
     activePaperId,
+    activityLog,
     sendMessage,
     cancelPaper,
     updateApiKey,
