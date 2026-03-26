@@ -164,6 +164,11 @@ export const api = {
       headers: authHeader(),
     }).then(handleResponse<Array<{ paper_id: string; name: string; topic: string; status: string; word_count?: number; citation_count: number; created_at?: string; completed_at?: string }>>),
 
+  getPaperEvents: (paperId: string): Promise<{ events: Array<{ event: string; data: SSEEventData }> }> =>
+    fetch(`${API_BASE}/api/v1/papers/${paperId}/events`, {
+      headers: authHeader(),
+    }).then(handleResponse<{ events: Array<{ event: string; data: SSEEventData }> }>),
+
   getPaper: (paperId: string): Promise<PaperResult> =>
     fetch(`${API_BASE}/api/v1/papers/${paperId}`, {
       headers: authHeader(),

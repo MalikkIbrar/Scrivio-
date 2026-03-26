@@ -160,6 +160,26 @@ async def cancel_paper(
     return {"status": "cancelled", "paper_id": paper_id}
 
 
+@router.get("/{paper_id}/events")
+async def get_paper_events(
+    paper_id: str,
+    current_user: dict = Depends(get_current_user),
+):
+    """Return all published events for a paper from Redis."""
+    import redis as redis_lib
+    from backend.config import settings as cfg
+    r = redis_lib.from_url(cfg.REDIS_URL)
+    raw = r.lrange(f"paper:{paper_id}:events", 0, -1)
+    r.close()
+    events = []
+    for item in raw:
+        try:
+            events.append(json.loads(item.decode()))
+        except Exception:
+            pass
+    return {"events": events}
+
+
 @router.get("/{paper_id}/stream")
 async def stream_paper(
     paper_id: str,

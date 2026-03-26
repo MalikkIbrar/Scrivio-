@@ -402,31 +402,66 @@ export function useResearchStore() {
 
       stopStreamRef.current = stopStream;
 
-      // Poll every 5s — show queued/running state, rotate hints, detect completion
-      const WORKING_HINTS: Record<string, string[]> = {
-        "web-searcher":   ["Querying Semantic Scholar...", "Searching arXiv...", "Checking CrossRef...", "Scanning PubMed...", "Enriching DOIs..."],
-        "rag-retrieval":  ["Analyzing research findings...", "Planning section structure...", "Allocating word counts...", "Mapping citations to sections..."],
-        "writer":         ["Writing Abstract...", "Drafting Introduction...", "Writing Literature Review...", "Drafting Methodology...", "Writing Results...", "Drafting Discussion...", "Writing Conclusion..."],
-        "reviewer":       ["Checking academic tone...", "Verifying citation density...", "Reviewing logic flow...", "Scoring completeness..."],
-        "pdf-parser":     ["Humanizing language...", "Smoothing transitions...", "Finalizing references..."],
-        "brain":          ["Setting up pipeline...", "Coordinating agents...", "Initializing research session..."],
-        "data-scientist": ["Checking for figures...", "Processing graphs..."],
-      };
-      const hintCounters: Record<string, number> = {};
+      // Poll every 5s — fetch real Redis events + check DB completion
+      const hintCounters: Record<string, number> = {}; // kept for compatibility
 
       const pollInterval = setInterval(async () => {
         pollIntervalRef.current = pollInterval;
-        // Rotate working hint on currently active agent card
-        setAgents(prev => prev.map(a => {
-          if (a.status !== "running") return a;
-          const hints = WORKING_HINTS[a.id];
-          if (!hints) return a;
-          const idx = (hintCounters[a.id] ?? 0) % hints.length;
-          hintCounters[a.id] = idx + 1;
-          const hint = hints[idx];
-          pushLog(a.id, hint, "hint");
-          return { ...a, lastMessage: hint };
-        }));
+
+        // Fetch real events from Redis and update agent cards
+        try {
+          const { events } = await api.getPaperEvents(paper_id);
+          if (events.length > 0) {
+            // Find the latest event per agent and update cards
+            const latestPerAgent: Record<string, typeof events[0]> = {};
+            for (const ev of events) {
+              if (ev.event === "agent_update") {
+                latestPerAgent[ev.data.agent] = ev;
+              }
+            }
+            const agentMap: Record<string, string> = {
+              orchestrator: "brain", researcher: "web-searcher",
+              outline_planner: "rag-retrieval", writer: "writer",
+              graph_placer: "data-scientist", reviewer: "reviewer",
+              humanizer: "pdf-parser",
+            };
+            // Find the last agent that ran (highest progress)
+            const sorted = Object.values(latestPerAgent).sort((a, b) => b.data.progress - a.data.progress);
+            const activeAgent = sorted[0];
+            if (activeAgent) {
+              const activeId = agentMap[activeAgent.data.agent] || activeAgent.data.agent;
+              setAgents(prev => prev.map(a => {
+                const ev = latestPerAgent[Object.keys(agentMap).find(k => agentMap[k] === a.id) || ""];
+                if (!ev) return a.status === "idle" ? a : a;
+                const isActive = a.id === activeId;
+                const isDone = ev.data.progress < activeAgent.data.progress;
+                if (isActive) return { ...a, status: "running", lastMessage: ev.data.message, progress: ev.data.progress };
+                if (isDone) return { ...a, status: "complete", lastMessage: ev.data.message, progress: ev.data.progress };
+                return a;
+              }));
+              // Log new events not yet in activityLog
+              setActivityLog(prev => {
+                const existingCount = prev.filter(e => e.type === "event").length;
+                const allEvents = events.filter(e => e.event === "agent_update");
+                const newEvents = allEvents.slice(existingCount);
+                if (newEvents.length === 0) return prev;
+                const agentLabels: Record<string, string> = {
+                  orchestrator: "Brain", researcher: "Web Searcher",
+                  outline_planner: "RAG Retrieval", writer: "Writer",
+                  graph_placer: "Data Scientist", reviewer: "Reviewer",
+                  humanizer: "PDF Parser",
+                };
+                const time = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+                const entries = newEvents.map(e => ({
+                  time, agent: e.data.agent,
+                  msg: `${agentLabels[e.data.agent] ?? e.data.agent} — ${e.data.message} (${e.data.progress}%)`,
+                  type: "event" as const,
+                }));
+                return [...prev.slice(-49 + entries.length), ...entries];
+              });
+            }
+          }
+        } catch { /* ignore */ }
 
         // Check DB status
         try {
