@@ -164,20 +164,48 @@ async def cancel_paper(
 async def get_paper_events(
     paper_id: str,
     current_user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
 ):
-    """Return all published events for a paper from Redis."""
-    import redis as redis_lib
+    """Return all published events for a paper — Redis first, DB synthetic fallback."""
     from backend.config import settings as cfg
-    r = redis_lib.from_url(cfg.REDIS_URL)
-    raw = r.lrange(f"paper:{paper_id}:events", 0, -1)
-    r.close()
+
+    # Try Redis first
     events = []
-    for item in raw:
-        try:
-            events.append(json.loads(item.decode()))
-        except Exception:
-            pass
-    return {"events": events}
+    try:
+        import redis as _redis
+        r = _redis.from_url(cfg.REDIS_URL)
+        raw = r.lrange(f"paper:{paper_id}:events", 0, -1)
+        r.close()
+        events = [json.loads(item) for item in raw if item]
+    except Exception:
+        pass
+
+    if events:
+        return {"events": events, "source": "redis"}
+
+    # Redis empty or expired — build synthetic events from DB status
+    result = await db.execute(select(Paper).where(Paper.id == paper_id))
+    paper = result.scalar_one_or_none()
+    if not paper:
+        raise HTTPException(status_code=404, detail="Paper not found")
+
+    agent_sequence = [
+        ("orchestrator",    5,  "Setting up paper parameters..."),
+        ("researcher",      20, "Searching academic databases..."),
+        ("outline_planner", 35, "Planning paper structure..."),
+        ("writer",          55, "Writing paper sections..."),
+        ("graph_placer",    70, "Placing figures..."),
+        ("reviewer",        80, "Reviewing quality..."),
+        ("humanizer",       92, "Finalizing and humanizing paper..."),
+    ]
+    synthetic = []
+    if paper.status in ("complete", "running", "failed"):
+        for agent, progress, message in agent_sequence:
+            synthetic.append({"event": "agent_update", "data": {"agent": agent, "progress": progress, "message": message}})
+        if paper.status == "complete":
+            synthetic.append({"event": "complete", "data": {"agent": "humanizer", "progress": 100, "message": f"Paper complete — {paper.word_count or 0} words"}})
+
+    return {"events": synthetic, "source": "db_synthetic"}
 
 
 @router.get("/{paper_id}/stream")
