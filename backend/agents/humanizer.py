@@ -52,7 +52,6 @@ async def run_humanizer(state: PaperState) -> dict:
 
             # Only rewrite substantive paragraphs (> 50 words)
             if len(para.split()) > 50:
-            if len(para.split()) > 50:
                 try:
                     resp = await client.chat.completions.create(
                         model="deepseek-chat",
