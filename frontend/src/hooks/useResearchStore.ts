@@ -410,56 +410,69 @@ export function useResearchStore() {
 
         // Fetch real events from Redis and update agent cards
         try {
-          const { events } = await api.getPaperEvents(paper_id);
-          if (events.length > 0) {
-            // Find the latest event per agent and update cards
-            const latestPerAgent: Record<string, typeof events[0]> = {};
-            for (const ev of events) {
-              if (ev.event === "agent_update") {
-                latestPerAgent[ev.data.agent] = ev;
-              }
-            }
+          const result = await api.getPaperEvents(paper_id);
+          const events = result.events;
+          const source = (result as { events: typeof events; source?: string }).source;
+
+          // Only use real Redis events for the log — skip DB synthetic (all same timestamp)
+          if (events.length > 0 && source === "redis") {
             const agentMap: Record<string, string> = {
               orchestrator: "brain", researcher: "web-searcher",
               outline_planner: "rag-retrieval", writer: "writer",
               graph_placer: "data-scientist", reviewer: "reviewer",
               humanizer: "pdf-parser",
             };
-            // Find the last agent that ran (highest progress)
+            const agentLabels: Record<string, string> = {
+              orchestrator: "Brain", researcher: "Web Searcher",
+              outline_planner: "RAG Retrieval", writer: "Writer",
+              graph_placer: "Data Scientist", reviewer: "Reviewer",
+              humanizer: "PDF Parser",
+            };
+
+            // Update agent cards from latest event per agent
+            const latestPerAgent: Record<string, typeof events[0]> = {};
+            for (const ev of events) {
+              if (ev.event === "agent_update") latestPerAgent[ev.data.agent] = ev;
+            }
             const sorted = Object.values(latestPerAgent).sort((a, b) => b.data.progress - a.data.progress);
             const activeAgent = sorted[0];
             if (activeAgent) {
               const activeId = agentMap[activeAgent.data.agent] || activeAgent.data.agent;
               setAgents(prev => prev.map(a => {
-                const ev = latestPerAgent[Object.keys(agentMap).find(k => agentMap[k] === a.id) || ""];
-                if (!ev) return a.status === "idle" ? a : a;
+                const agentKey = Object.keys(agentMap).find(k => agentMap[k] === a.id);
+                const ev = agentKey ? latestPerAgent[agentKey] : undefined;
+                if (!ev) return a;
                 const isActive = a.id === activeId;
                 const isDone = ev.data.progress < activeAgent.data.progress;
                 if (isActive) return { ...a, status: "running", lastMessage: ev.data.message, progress: ev.data.progress };
                 if (isDone) return { ...a, status: "complete", lastMessage: ev.data.message, progress: ev.data.progress };
                 return a;
               }));
-              // Log new events not yet in activityLog
-              setActivityLog(prev => {
-                const existingCount = prev.filter(e => e.type === "event").length;
-                const allEvents = events.filter(e => e.event === "agent_update");
-                const newEvents = allEvents.slice(existingCount);
-                if (newEvents.length === 0) return prev;
-                const agentLabels: Record<string, string> = {
-                  orchestrator: "Brain", researcher: "Web Searcher",
-                  outline_planner: "RAG Retrieval", writer: "Writer",
-                  graph_placer: "Data Scientist", reviewer: "Reviewer",
-                  humanizer: "PDF Parser",
-                };
-                const time = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
-                const entries = newEvents.map(e => ({
-                  time, agent: e.data.agent,
-                  msg: `${agentLabels[e.data.agent] ?? e.data.agent} — ${e.data.message} (${e.data.progress}%)`,
-                  type: "event" as const,
-                }));
-                return [...prev.slice(-49 + entries.length), ...entries];
-              });
             }
+
+            // Add only NEW events to the log (deduplicated by count)
+            setActivityLog(prev => {
+              const existingEventCount = prev.filter(e => e.type === "event").length;
+              // Get unique agent transitions (skip duplicate orchestrator events)
+              const uniqueEvents = events.filter((ev, i, arr) =>
+                ev.event === "agent_update" &&
+                (i === 0 || arr[i-1].data.agent !== ev.data.agent)
+              );
+              const newEvents = uniqueEvents.slice(existingEventCount);
+              if (newEvents.length === 0) return prev;
+              const now = new Date();
+              const entries = newEvents.map((e, i) => {
+                // Space entries 1s apart so they don't all show same timestamp
+                const t = new Date(now.getTime() - (newEvents.length - 1 - i) * 1000);
+                return {
+                  time: t.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }),
+                  agent: e.data.agent,
+                  msg: `${agentLabels[e.data.agent] ?? e.data.agent} — ${e.data.message}`,
+                  type: "event" as const,
+                };
+              });
+              return [...prev.slice(-(50 - entries.length)), ...entries];
+            });
           }
         } catch { /* ignore */ }
 

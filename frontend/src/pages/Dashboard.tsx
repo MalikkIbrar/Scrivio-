@@ -138,7 +138,7 @@ export default function Dashboard() {
                     >
                       <span className="text-muted-foreground shrink-0 w-16">{entry.time}</span>
                       <span className={`shrink-0 ${LOG_COLORS[entry.type]}`}>{LOG_ICONS[entry.type]}</span>
-                      <span className="text-primary/80 shrink-0 w-20 truncate">{AGENT_DISPLAY[entry.agent] ?? entry.agent}</span>
+                      <span className="text-primary/80 shrink-0 w-24 truncate font-semibold">{AGENT_DISPLAY[entry.agent] ?? entry.agent}</span>
                       <span className={LOG_COLORS[entry.type]}>{entry.msg}</span>
                     </motion.div>
                   ))
