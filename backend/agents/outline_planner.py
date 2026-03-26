@@ -88,7 +88,7 @@ Research summary: {state.get('research_findings', {}).get('summary', '')[:500]}"
             err_str = str(groq_err)
             if "401" in err_str or "429" in err_str or "expired" in err_str.lower() or "invalid" in err_str.lower():
                 logger.warning("outline_planner_groq_failed_switching_to_deepseek", error=err_str[:80])
-        outline = await _plan_with_deepseek(system_prompt, user_msg)
+                outline = await _plan_with_deepseek(system_prompt, user_msg)
             else:
                 raise
 
