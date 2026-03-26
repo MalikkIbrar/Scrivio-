@@ -15,6 +15,19 @@ from backend.config import settings
 logger = get_logger(__name__)
 
 
+def _pub(paper_id: str, message: str, progress: int = 20):
+    """Publish a sub-step progress event to Redis."""
+    try:
+        import json, redis as _r
+        r = _r.from_url(settings.REDIS_URL)
+        payload = json.dumps({"event": "agent_update", "data": {"agent": "researcher", "progress": progress, "message": message}})
+        r.rpush(f"paper:{paper_id}:events", payload)
+        r.expire(f"paper:{paper_id}:events", 3600)
+        r.close()
+    except Exception:
+        pass
+
+
 async def _llm_invoke_with_fallback(groq_llm, messages: list, paper_id: str, task: str) -> str:
     """Try Groq first; fall back to DeepSeek on 401/429/expired errors."""
     try:
@@ -65,6 +78,7 @@ async def run_researcher(state: PaperState) -> dict:
         )
 
         # Generate 3 diverse search queries
+        _pub(state["paper_id"], "Generating search queries...", 18)
         try:
             query_content = await _llm_invoke_with_fallback(llm, [
                 SystemMessage(content="Generate exactly 3 diverse academic search queries for the given topic. Return only the queries, one per line, no numbering."),
@@ -78,6 +92,7 @@ async def run_researcher(state: PaperState) -> dict:
             queries = [state["topic"]]
 
         # 12 parallel API calls
+        _pub(state["paper_id"], f"Querying Semantic Scholar, ArXiv, CrossRef, PubMed ({len(queries)} queries)...", 20)
         tasks = []
         for q in queries:
             tasks.append(search_semantic_scholar(q))
@@ -95,9 +110,11 @@ async def run_researcher(state: PaperState) -> dict:
 
         # Deduplicate and keep top 10
         unique_sources = _deduplicate(all_sources)[:10]
+        _pub(state["paper_id"], f"Found {len(unique_sources)} unique sources — enriching DOIs...", 22)
 
         # Enrich any citations missing DOIs via CrossRef title lookup
         unique_sources = await enrich_dois(unique_sources)
+        _pub(state["paper_id"], f"DOI enrichment complete — {sum(1 for s in unique_sources if s.get('doi'))} of {len(unique_sources)} have DOIs", 23)
 
         errors = list(state.get("errors", []))
         if len(unique_sources) < 4:
@@ -119,6 +136,7 @@ async def run_researcher(state: PaperState) -> dict:
                     unique_sources[idx]["full_text"] = cr
 
         # Generate research summary
+        _pub(state["paper_id"], "Synthesizing research findings into summary...", 24)
         sources_text = "\n".join(
             f"- {s.get('title','(no title)')} ({s.get('year','')}) by {', '.join((s.get('authors') or [])[:2])}: {s.get('abstract','')[:200]}"
             for s in unique_sources

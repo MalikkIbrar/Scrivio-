@@ -414,8 +414,9 @@ export function useResearchStore() {
           const events = result.events;
           const source = (result as { events: typeof events; source?: string }).source;
 
-          // Only use real Redis events for the log — skip DB synthetic (all same timestamp)
-          if (events.length > 0 && source === "redis") {
+          // Use events from any source for agent card updates
+          // Only skip DB synthetic for the log (all same timestamp)
+          if (events.length > 0) {
             const agentMap: Record<string, string> = {
               orchestrator: "brain", researcher: "web-searcher",
               outline_planner: "rag-retrieval", writer: "writer",
@@ -450,29 +451,27 @@ export function useResearchStore() {
               }));
             }
 
-            // Add only NEW events to the log (deduplicated by count)
-            setActivityLog(prev => {
-              const existingEventCount = prev.filter(e => e.type === "event").length;
-              // Get unique agent transitions (skip duplicate orchestrator events)
-              const uniqueEvents = events.filter((ev, i, arr) =>
-                ev.event === "agent_update" &&
-                (i === 0 || arr[i-1].data.agent !== ev.data.agent)
-              );
-              const newEvents = uniqueEvents.slice(existingEventCount);
-              if (newEvents.length === 0) return prev;
-              const now = new Date();
-              const entries = newEvents.map((e, i) => {
-                // Space entries 1s apart so they don't all show same timestamp
-                const t = new Date(now.getTime() - (newEvents.length - 1 - i) * 1000);
-                return {
-                  time: t.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }),
-                  agent: e.data.agent,
-                  msg: `${agentLabels[e.data.agent] ?? e.data.agent} — ${e.data.message}`,
-                  type: "event" as const,
-                };
+            // Add new events to log — for Redis source show all unique events,
+            // for DB synthetic only show agent transitions (not sub-steps)
+            if (source === "redis") {
+              setActivityLog(prev => {
+                const existingCount = prev.filter(e => e.type === "event").length;
+                const allUpdateEvents = events.filter(e => e.event === "agent_update");
+                const newEvents = allUpdateEvents.slice(existingCount);
+                if (newEvents.length === 0) return prev;
+                const now = new Date();
+                const entries = newEvents.map((e, i) => {
+                  const t = new Date(now.getTime() - (newEvents.length - 1 - i) * 1000);
+                  return {
+                    time: t.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }),
+                    agent: e.data.agent,
+                    msg: `${agentLabels[e.data.agent] ?? e.data.agent} — ${e.data.message}`,
+                    type: "event" as const,
+                  };
+                });
+                return [...prev.slice(-(50 - entries.length)), ...entries];
               });
-              return [...prev.slice(-(50 - entries.length)), ...entries];
-            });
+            }
           }
         } catch { /* ignore */ }
 

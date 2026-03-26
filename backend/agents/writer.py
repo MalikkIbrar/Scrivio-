@@ -1,3 +1,5 @@
+import json as _json
+import redis as _redis_mod
 from langchain_groq import ChatGroq
 from langchain_core.messages import SystemMessage, HumanMessage
 from openai import AsyncOpenAI
@@ -6,6 +8,17 @@ from backend.utils.logger import get_logger
 from backend.config import settings
 
 logger = get_logger(__name__)
+
+
+def _pub_writer(paper_id: str, message: str, progress: int = 55):
+    try:
+        r = _redis_mod.from_url(settings.REDIS_URL)
+        payload = _json.dumps({"event": "agent_update", "data": {"agent": "writer", "progress": progress, "message": message}})
+        r.rpush(f"paper:{paper_id}:events", payload)
+        r.expire(f"paper:{paper_id}:events", 3600)
+        r.close()
+    except Exception:
+        pass
 
 CITATION_RULE = """CITATION RULE — ABSOLUTE AND NON-NEGOTIABLE:
 Every factual claim must be supported by a source from the provided list below.
@@ -117,9 +130,15 @@ async def run_writer(state: PaperState) -> dict:
         outline = state.get("outline", [])
         draft_sections = []
         full_draft_parts = []
+        total_sections = len([s for s in outline if s.get("section_title", "").lower() not in ("references", "bibliography")])
+        written_count = 0
 
         for section in outline:
             title = section.get("section_title", "")
+            # Publish per-section progress
+            if title.lower() not in ("references", "bibliography"):
+                pct = 55 + int((written_count / max(total_sections, 1)) * 15)
+                _pub_writer(state["paper_id"], f"Writing '{title}'... ({written_count + 1}/{total_sections})", pct)
             if use_deepseek:
                 if title.lower() in ("references", "bibliography"):
                     # Build clean references from structured citation data
@@ -238,6 +257,8 @@ async def run_writer(state: PaperState) -> dict:
 
             draft_sections.append({"title": title, "content": content})
             full_draft_parts.append(f"## {title}\n\n{content}")
+            if title.lower() not in ("references", "bibliography"):
+                written_count += 1
 
         current_draft = "\n\n---\n\n".join(full_draft_parts)
         revision_count = state.get("revision_count", 0)
