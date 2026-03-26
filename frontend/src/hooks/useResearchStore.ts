@@ -88,6 +88,7 @@ export function useResearchStore() {
   const [activityLog, setActivityLog] = useState<Array<{ time: string; agent: string; msg: string; type: "event"|"hint"|"complete"|"error" }>>([]);
   const stopStreamRef = useRef<(() => void) | null>(null);
   const pollIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const lastDbStatusRef = useRef<string>("");  // track last seen DB status to avoid duplicate log entries
 
   const pushLog = useCallback((agent: string, msg: string, type: "event"|"hint"|"complete"|"error" = "hint") => {
     const time = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
@@ -98,11 +99,58 @@ export function useResearchStore() {
     setMessages(prev => [...prev, { ...msg, id: Date.now().toString() + Math.random(), timestamp: new Date() }]);
   }, []);
 
-  // Auto-connect to backend on mount
+  // Auto-connect to backend on mount + reconnect to any active paper
   useEffect(() => {
     api.healthCheck()
       .then(() => setConnectionStatus("connected"))
       .catch(() => setConnectionStatus("disconnected"));
+
+    // Reconnect to any paper that was running when the tab was closed
+    const savedPaperId = localStorage.getItem("active_paper_id");
+    if (savedPaperId) {
+      api.getPaper(savedPaperId).then(paper => {
+        if (paper.status === "running" || paper.status === "queued") {
+          // Paper still in progress — show it and start polling
+          setActivePaperId(savedPaperId);
+          setIsProcessing(true);
+          lastDbStatusRef.current = paper.status;
+          setAgents(prev => prev.map(a => a.id === "brain"
+            ? { ...a, status: paper.status === "running" ? "running" : "pending",
+                lastMessage: paper.status === "running" ? "Pipeline running..." : "Queued...", progress: 5 }
+            : a));
+          addMessage({ role: "system", content: `🔄 Reconnected to paper "${paper.name}" — still ${paper.status}.` });
+          // Start polling to track completion
+          const interval = setInterval(async () => {
+            try {
+              const p = await api.getPaper(savedPaperId);
+              if (p.status === "complete") {
+                clearInterval(interval);
+                setCurrentPaper(p);
+                setIsProcessing(false);
+                setActivePaperId(null);
+                localStorage.removeItem("active_paper_id");
+                setAgents(DEFAULT_AGENTS);
+                addMessage({
+                  role: "brain",
+                  content: `🎉 **Paper complete!** "${p.name}" — ${p.word_count?.toLocaleString()} words.\n\n👉 [View your paper](/output/${savedPaperId})`,
+                  agentSource: "Brain",
+                });
+              } else if (p.status === "failed") {
+                clearInterval(interval);
+                setIsProcessing(false);
+                setActivePaperId(null);
+                localStorage.removeItem("active_paper_id");
+                setAgents(DEFAULT_AGENTS);
+                addMessage({ role: "system", content: `❌ Pipeline failed.` });
+              }
+            } catch { /* ignore */ }
+          }, 5000);
+          pollIntervalRef.current = interval;
+        } else {
+          localStorage.removeItem("active_paper_id");
+        }
+      }).catch(() => localStorage.removeItem("active_paper_id"));
+    }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -229,11 +277,11 @@ export function useResearchStore() {
     try {
       await api.cancelPaper(activePaperId);
     } catch { /* ignore — paper may have already completed */ }
-    // Clean up frontend state regardless
     if (stopStreamRef.current) { stopStreamRef.current(); stopStreamRef.current = null; }
     if (pollIntervalRef.current) { clearInterval(pollIntervalRef.current); pollIntervalRef.current = null; }
     setIsProcessing(false);
     setActivePaperId(null);
+    localStorage.removeItem("active_paper_id");
     setAgents(DEFAULT_AGENTS);
     addMessage({ role: "system", content: "⏹ Research cancelled." });
     toast({ title: "Cancelled", description: "Paper generation stopped." });
@@ -275,6 +323,8 @@ export function useResearchStore() {
 
       // Immediately show Brain card as pending/queued
       setActivePaperId(paper_id);
+      localStorage.setItem("active_paper_id", paper_id);
+      lastDbStatusRef.current = "";
       setActivityLog([]);  // clear log for new paper
       setAgents(prev => prev.map(a =>
         a.id === "brain" ? { ...a, status: "pending", lastMessage: "Queued — waiting for worker...", progress: 0 } : a
@@ -383,7 +433,10 @@ export function useResearchStore() {
           const paper = await api.getPaper(paper_id);
 
           if (paper.status === "queued") {
-            // Show Brain as pending while waiting for worker
+            if (lastDbStatusRef.current !== "queued") {
+              lastDbStatusRef.current = "queued";
+              pushLog("brain", "Queued — waiting for worker...", "hint");
+            }
             setAgents(prev => {
               const anyActive = prev.some(a => a.status === "running" || a.status === "complete");
               if (anyActive) return prev;
@@ -391,9 +444,11 @@ export function useResearchStore() {
                 ? { ...a, status: "pending", lastMessage: "Queued — waiting for worker...", progress: 2 }
                 : a);
             });
-            pushLog("brain", "Queued — waiting for worker...", "hint");
           } else if (paper.status === "running") {
-            // Worker picked it up — show Brain as running if SSE hasn't fired yet
+            if (lastDbStatusRef.current !== "running") {
+              lastDbStatusRef.current = "running";
+              pushLog("brain", "Worker picked up task — pipeline starting...", "event");
+            }
             setAgents(prev => {
               const anyRunning = prev.some(a => a.status === "running");
               if (anyRunning) return prev;
@@ -401,12 +456,13 @@ export function useResearchStore() {
                 ? { ...a, status: "running", lastMessage: "Pipeline starting...", progress: 5 }
                 : a);
             });
-            pushLog("brain", "Worker picked up task — pipeline starting...", "event");
           } else if (paper.status === "complete") {
             clearInterval(pollInterval);
             stopStream();
             setCurrentPaper(paper);
             setIsProcessing(false);
+            setActivePaperId(null);
+            localStorage.removeItem("active_paper_id");
             pushLog("brain", `Paper complete — ${paper.word_count?.toLocaleString()} words`, "complete");
             setTimeout(() => setAgents(DEFAULT_AGENTS), 2000);
             setMessages(prev => {
@@ -423,6 +479,8 @@ export function useResearchStore() {
           } else if (paper.status === "failed") {
             clearInterval(pollInterval);
             stopStream();
+            setActivePaperId(null);
+            localStorage.removeItem("active_paper_id");
             pushLog("brain", "Pipeline failed", "error");
             addMessage({ role: "system", content: `❌ Pipeline failed. Please try again.` });
             setIsProcessing(false);

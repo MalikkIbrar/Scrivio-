@@ -122,7 +122,14 @@ export default function Dashboard() {
                 {activityLog.length === 0 ? (
                   <p className="text-muted-foreground">Waiting for pipeline to start...</p>
                 ) : (
-                  activityLog.map((entry, i) => (
+                  activityLog
+                    .filter((entry, i, arr) => {
+                      // Deduplicate: skip hint if same agent+msg as previous entry
+                      if (entry.type !== "hint") return true;
+                      const prev = arr[i - 1];
+                      return !prev || prev.agent !== entry.agent || prev.msg !== entry.msg;
+                    })
+                    .map((entry, i) => (
                     <motion.div
                       key={i}
                       initial={{ opacity: 0, x: -4 }}
