@@ -153,13 +153,15 @@ export default function HistoryPage() {
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
                     {paper.status === "complete" && (
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={e => { e.stopPropagation(); navigate(`/output/${paper.paper_id}`); }}
+                      <a
+                        href={`/output/${paper.paper_id}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        onClick={e => e.stopPropagation()}
+                        className="inline-flex items-center gap-1 px-3 py-1.5 text-sm border border-border rounded-md hover:bg-muted/50 transition-colors"
                       >
-                        <ExternalLink className="w-3.5 h-3.5 mr-1" /> View Paper
-                      </Button>
+                        <ExternalLink className="w-3.5 h-3.5" /> View Paper
+                      </a>
                     )}
                     {(paper.status === "running" || paper.status === "queued") && (
                       <Button
@@ -169,7 +171,7 @@ export default function HistoryPage() {
                           e.stopPropagation();
                           try {
                             await api.cancelPaper(paper.paper_id);
-                            toast({ title: "Cancelled", description: "Paper generation stopped. Credit refunded." });
+                            toast({ title: "Cancelled", description: "Paper generation stopped." });
                             load();
                           } catch (err) {
                             toast({ title: "Cancel failed", description: err instanceof Error ? err.message : "Unknown error", variant: "destructive" });

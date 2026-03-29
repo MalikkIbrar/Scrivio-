@@ -117,7 +117,15 @@ export default function ChatPanel({ messages, isProcessing, onSend }: ChatPanelP
                   </span>
                 )}
                 <div className="prose prose-sm prose-invert max-w-none text-sm text-foreground">
-                  <ReactMarkdown>{msg.content}</ReactMarkdown>
+                  <ReactMarkdown
+                    components={{
+                      a: ({ href, children }) => (
+                        <a href={href} target="_blank" rel="noopener noreferrer" className="text-primary underline">
+                          {children}
+                        </a>
+                      ),
+                    }}
+                  >{msg.content}</ReactMarkdown>
                 </div>
                 <span className="text-[10px] text-muted-foreground font-mono mt-2 block">
                   {msg.timestamp.toLocaleTimeString()}

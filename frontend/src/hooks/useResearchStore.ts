@@ -36,14 +36,54 @@ export interface ApiKeyConfig {
   isSet: boolean;
 }
 
+// Agent name → card ID mapping
+const AGENT_MAP: Record<string, string> = {
+  orchestrator: "brain",
+  researcher: "web-searcher",
+  outline_planner: "rag-retrieval",
+  writer: "writer",
+  graph_placer: "data-scientist",
+  reviewer: "reviewer",
+  humanizer: "pdf-parser",
+};
+
+const AGENT_LABELS: Record<string, string> = {
+  orchestrator: "🧠 Brain",
+  researcher: "🔍 Web Searcher",
+  outline_planner: "📋 RAG Retrieval",
+  writer: "✍️ Writer",
+  graph_placer: "📊 Data Scientist",
+  reviewer: "🔬 Reviewer",
+  humanizer: "✨ PDF Parser",
+};
+
+const AGENT_DISPLAY: Record<string, string> = {
+  orchestrator: "Brain", researcher: "Web Searcher",
+  outline_planner: "RAG Retrieval", writer: "Writer",
+  graph_placer: "Data Scientist", reviewer: "Reviewer",
+  humanizer: "PDF Parser",
+};
+
+// Fixed pipeline sequence — backend names, used for "previous agent" lookup in SSE handler
+const PIPELINE_SEQUENCE = [
+  "orchestrator", "researcher", "outline_planner",
+  "writer", "graph_placer", "reviewer", "humanizer",
+];
+
+// Frontend card IDs in exact pipeline order — used for index-based reconciliation
+const FRONTEND_SEQUENCE = [
+  "brain", "web-searcher", "rag-retrieval",
+  "writer", "data-scientist", "reviewer", "pdf-parser",
+];
+
 const DEFAULT_AGENTS: AgentState[] = [
-  { id: "brain", name: "Brain", role: "Orchestrator", status: "idle", description: "Central orchestrator managing all worker agents" },
-  { id: "web-searcher", name: "Web Searcher", role: "Research", status: "idle", description: "Crawls academic databases and fetches papers" },
-  { id: "pdf-parser", name: "PDF Parser", role: "Extraction", status: "idle", description: "Extracts text, tables, and graphs from PDFs" },
-  { id: "rag-retrieval", name: "RAG Retrieval", role: "Retrieval", status: "idle", description: "Queries vectorized PDFs for specific data" },
-  { id: "writer", name: "Writer", role: "Drafting", status: "idle", description: "Drafts literature reviews section by section" },
-  { id: "data-scientist", name: "Data Scientist", role: "Visualization", status: "idle", description: "Generates graphs from extracted data" },
-  { id: "reviewer", name: "Reviewer", role: "Verification", status: "idle", description: "Cross-checks claims and formats citations" },
+  { id: "brain",          name: "Brain",          role: "Orchestrator", status: "idle", description: "Central orchestrator managing all worker agents",    progress: 0 },
+  { id: "web-searcher",   name: "Web Searcher",   role: "Research",     status: "idle", description: "Crawls academic databases and fetches papers",       progress: 0 },
+  { id: "pdf-parser",     name: "PDF Parser",     role: "Extraction",   status: "idle", description: "Extracts text, tables, and graphs from PDFs",        progress: 0 },
+  { id: "rag-retrieval",  name: "RAG Retrieval",  role: "Retrieval",    status: "idle", description: "Queries vectorized PDFs for specific data",          progress: 0 },
+  { id: "writer",         name: "Writer",         role: "Drafting",     status: "idle", description: "Drafts literature reviews section by section",       progress: 0 },
+  { id: "data-scientist", name: "Data Scientist", role: "Visualization",status: "idle", description: "Generates graphs from extracted data",               progress: 0 },
+  { id: "reviewer",       name: "Reviewer",       role: "Verification", status: "idle", description: "Cross-checks claims and formats citations",          progress: 0 },
 ];
 
 const DEFAULT_API_KEYS: ApiKeyConfig[] = [
@@ -58,7 +98,7 @@ export function useResearchStore() {
     { id: "1", role: "system", content: "Research Agent System initialized. Configure your API keys in Settings, then start a research session.", timestamp: new Date() },
   ]);
   const [apiKeys, setApiKeys] = useState<ApiKeyConfig[]>(() => {
-    const STORE_VERSION = "v2"; // bump this to reset stale localStorage
+    const STORE_VERSION = "v2";
     const saved = localStorage.getItem("research-api-keys");
     const savedVersion = localStorage.getItem("research-api-keys-version");
     if (saved && savedVersion === STORE_VERSION) {
@@ -67,73 +107,137 @@ export function useResearchStore() {
         return DEFAULT_API_KEYS.map(def => {
           const found = parsed.find(p => p.id === def.id);
           if (found) {
-            if (def.id === "backend-url" && !found.value) {
-              return { ...def, value: DEFAULT_BACKEND_URL, isSet: true };
-            }
+            if (def.id === "backend-url" && !found.value) return { ...def, value: DEFAULT_BACKEND_URL, isSet: true };
             return { ...def, value: found.value, isSet: found.isSet };
           }
           return def;
         });
       } catch { return DEFAULT_API_KEYS; }
     }
-    // First run or version mismatch — use defaults and save version
     localStorage.setItem("research-api-keys-version", STORE_VERSION);
     return DEFAULT_API_KEYS;
   });
+
   const [isProcessing, setIsProcessing] = useState(false);
   const [connectionStatus, setConnectionStatus] = useState<ConnectionStatus>("disconnected");
   const [lastResult, setLastResult] = useState<WsPipelineCompleteMsg["result"] | null>(null);
   const [currentPaper, setCurrentPaper] = useState<PaperResult | null>(null);
   const [activePaperId, setActivePaperId] = useState<string | null>(null);
-  const [activityLog, setActivityLog] = useState<Array<{ time: string; agent: string; msg: string; type: "event"|"hint"|"complete"|"error" }>>([]);
+  // Activity log: last 20 real SSE events only
+  const [activityLog, setActivityLog] = useState<Array<{ time: string; agent: string; msg: string; type: "event" | "complete" | "error" }>>([]);
+
   const stopStreamRef = useRef<(() => void) | null>(null);
   const pollIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const lastDbStatusRef = useRef<string>("");  // track last seen DB status to avoid duplicate log entries
-
-  const pushLog = useCallback((agent: string, msg: string, type: "event"|"hint"|"complete"|"error" = "hint") => {
-    const time = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
-    setActivityLog(prev => [...prev.slice(-49), { time, agent, msg, type }]);
-  }, []);
+  const lastEventCountRef = useRef<number>(0);
+  // Track which agent is currently running so SSE can mark previous as complete
+  const currentAgentRef = useRef<string>("");
 
   const addMessage = useCallback((msg: Omit<ChatMessage, "id" | "timestamp">) => {
     setMessages(prev => [...prev, { ...msg, id: Date.now().toString() + Math.random(), timestamp: new Date() }]);
   }, []);
 
-  // Auto-connect to backend on mount + reconnect to any active paper
+  const appendLog = useCallback((agent: string, msg: string, type: "event" | "complete" | "error" = "event") => {
+    const time = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+    setActivityLog(prev => [...prev.slice(-19), { time, agent, msg, type }]);
+  }, []);
+
+  // ── On mount: health check + reconnect to any active paper ──────────
   useEffect(() => {
+    console.log('>> AGENT_MAP:', JSON.stringify(AGENT_MAP));
     api.healthCheck()
       .then(() => setConnectionStatus("connected"))
       .catch(() => setConnectionStatus("disconnected"));
 
-    // Reconnect to any paper that was running when the tab was closed
     const savedPaperId = localStorage.getItem("active_paper_id");
     if (savedPaperId) {
       api.getPaper(savedPaperId).then(paper => {
         if (paper.status === "running" || paper.status === "queued") {
-          // Paper still in progress — show it and start polling
           setActivePaperId(savedPaperId);
           setIsProcessing(true);
-          lastDbStatusRef.current = paper.status;
-          setAgents(prev => prev.map(a => a.id === "brain"
-            ? { ...a, status: paper.status === "running" ? "running" : "pending",
-                lastMessage: paper.status === "running" ? "Pipeline running..." : "Queued...", progress: 5 }
-            : a));
+
+          // Seed agent cards from historical events immediately
+          api.getPaperEvents(savedPaperId).then((result) => {
+            const { events } = result;
+            const source = (result as { events: typeof events; source?: string }).source;
+            const updates = events.filter(e => e.event === "agent_update");
+
+            if (source === "redis" && updates.length > 0) {
+              const lastEvent = updates[updates.length - 1];
+              const lastFrontendId = AGENT_MAP[lastEvent.data.agent] || lastEvent.data.agent;
+              const lastIdx = FRONTEND_SEQUENCE.indexOf(lastFrontendId);
+              const stateMap: Record<string, { progress: number; message: string }> = {};
+              for (const ev of updates) {
+                const fid = AGENT_MAP[ev.data.agent] || ev.data.agent;
+                stateMap[fid] = { progress: ev.data.progress, message: ev.data.message };
+              }
+              currentAgentRef.current = lastEvent.data.agent;
+              setAgents(prev => prev.map(a => {
+                const idx = FRONTEND_SEQUENCE.indexOf(a.id);
+                if (idx < 0) return a;
+                if (idx < lastIdx) { const s = stateMap[a.id]; return { ...a, status: "complete" as AgentStatus, progress: s?.progress ?? 100, lastMessage: s?.message }; }
+                if (idx === lastIdx) { const s = stateMap[a.id]; return { ...a, status: "running" as AgentStatus, progress: s?.progress ?? lastEvent.data.progress, lastMessage: s?.message ?? lastEvent.data.message }; }
+                return { ...a, status: "idle" as AgentStatus, progress: 0, lastMessage: undefined };
+              }));
+            } else {
+              setAgents(prev => prev.map(a => a.id === "brain"
+                ? { ...a, status: "running" as AgentStatus, progress: 5, lastMessage: "Pipeline running..." }
+                : a));
+            }
+          }).catch(() => {
+            setAgents(prev => prev.map(a => a.id === "brain"
+              ? { ...a, status: "pending", lastMessage: "Reconnecting...", progress: 0 }
+              : a));
+          });
+
+          // Restart SSE stream for live events
+          const stopStream = api.streamPaperStatus(
+            savedPaperId,
+            (data) => {
+              console.log(">> SSE Data (reconnect):", data);
+              const frontendId = AGENT_MAP[data.agent] || data.agent;
+              const currentIdx = FRONTEND_SEQUENCE.indexOf(frontendId);
+              const prevId = currentIdx > 0 ? FRONTEND_SEQUENCE[currentIdx - 1] : null;
+              setAgents(prev => prev.map(a => {
+                if (a.id === frontendId) return { ...a, status: "running" as AgentStatus, progress: data.progress, lastMessage: data.message };
+                if (prevId && a.id === prevId) return { ...a, status: "complete" as AgentStatus };
+                return a;
+              }));
+              appendLog(data.agent, `${AGENT_DISPLAY[data.agent] ?? data.agent} — ${data.message}`, "event");
+              currentAgentRef.current = data.agent;
+            },
+            (err) => { appendLog("brain", `Error: ${err.message}`, "error"); },
+            (data) => {
+              api.getPaper(savedPaperId).then(p => {
+                setCurrentPaper(p);
+                setMessages(prev => {
+                  if (prev.some(m => m.content.includes("Paper complete"))) return prev;
+                  return [...prev, { id: Date.now().toString(), role: "brain" as const, content: `🎉 **Paper complete!** "${p.name}" — ${p.word_count?.toLocaleString()} words.\n\n👉 [View your paper](/output/${savedPaperId})`, timestamp: new Date(), agentSource: "Brain" }];
+                });
+              }).catch(() => {});
+              setIsProcessing(false);
+              setActivePaperId(null);
+              localStorage.removeItem("active_paper_id");
+              setTimeout(() => setAgents(DEFAULT_AGENTS), 3000);
+            },
+          );
+          stopStreamRef.current = stopStream;
+
           addMessage({ role: "system", content: `🔄 Reconnected to paper "${paper.name}" — still ${paper.status}.` });
-          // Start polling to track completion
+
           const interval = setInterval(async () => {
             try {
               const p = await api.getPaper(savedPaperId);
               if (p.status === "complete") {
                 clearInterval(interval);
+                if (stopStreamRef.current) { stopStreamRef.current(); stopStreamRef.current = null; }
                 setCurrentPaper(p);
                 setIsProcessing(false);
                 setActivePaperId(null);
                 localStorage.removeItem("active_paper_id");
                 setAgents(DEFAULT_AGENTS);
-                addMessage({
-                  role: "brain",
-                  content: `🎉 **Paper complete!** "${p.name}" — ${p.word_count?.toLocaleString()} words.\n\n👉 [View your paper](/output/${savedPaperId})`,
-                  agentSource: "Brain",
+                setMessages(prev => {
+                  if (prev.some(m => m.content.includes("Paper complete"))) return prev;
+                  return [...prev, { id: Date.now().toString(), role: "brain" as const, content: `🎉 **Paper complete!** "${p.name}" — ${p.word_count?.toLocaleString()} words.\n\n👉 [View your paper](/output/${savedPaperId})`, timestamp: new Date(), agentSource: "Brain" }];
                 });
               } else if (p.status === "failed") {
                 clearInterval(interval);
@@ -154,50 +258,32 @@ export function useResearchStore() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // ---- WebSocket handlers ----
+  // ── WebSocket handlers (legacy, kept for compatibility) ──────────────
   const handleAgentStatus = useCallback((msg: WsAgentStatusMsg) => {
     setAgents(prev => prev.map(a =>
-      a.id === msg.agentId
-        ? { ...a, status: msg.status, lastMessage: msg.message, progress: msg.progress }
-        : a
+      a.id === msg.agentId ? { ...a, status: msg.status, lastMessage: msg.message, progress: msg.progress } : a
     ));
   }, []);
-
   const handleChatMessage = useCallback((msg: WsChatMsg) => {
     addMessage({ role: msg.role, content: msg.content, agentSource: msg.agentSource });
     if (msg.role === "brain") setIsProcessing(false);
   }, [addMessage]);
-
   const handlePipelineComplete = useCallback((msg: WsPipelineCompleteMsg) => {
     setIsProcessing(false);
     setLastResult(msg.result);
-    addMessage({
-      role: "brain",
-      content: `✅ **Pipeline complete!** Generated ${msg.result.sections.length} sections with ${msg.result.citations.length} citations and ${msg.result.graphs.length} graphs.`,
-      agentSource: "Brain",
-    });
-    // Reset agents to idle
     setTimeout(() => setAgents(DEFAULT_AGENTS), 2000);
-  }, [addMessage]);
-
+  }, []);
   const handleWsError = useCallback((msg: WsErrorMsg) => {
     if (msg.agentId) {
       setAgents(prev => prev.map(a =>
         a.id === msg.agentId ? { ...a, status: "error" as AgentStatus, lastMessage: msg.message } : a
       ));
     }
-    addMessage({ role: "system", content: `❌ **Error**: ${msg.message}` });
     toast({ title: "Pipeline Error", description: msg.message, variant: "destructive" });
-  }, [addMessage]);
-
+  }, []);
   const handleConnectionChange = useCallback((s: ConnectionStatus) => {
     setConnectionStatus(s);
-    if (s === "connected") {
-      addMessage({ role: "system", content: "🟢 Connected to backend. You can now start research sessions." });
-    } else if (s === "error") {
-      addMessage({ role: "system", content: "🔴 WebSocket connection failed. Check your Backend URL in Settings." });
-    }
-  }, [addMessage]);
+  }, []);
 
   const ws = useWebSocket({
     onAgentStatus: handleAgentStatus,
@@ -207,11 +293,9 @@ export function useResearchStore() {
     onConnectionChange: handleConnectionChange,
   });
 
-  // ---- Backend URL tracking ----
+  // ── Backend URL tracking ─────────────────────────────────────────────
   const backendUrl = apiKeys.find(k => k.id === "backend-url")?.value || "";
   const prevBackendUrlRef = useRef(backendUrl);
-
-  // Auto-connect when backend URL changes
   useEffect(() => {
     if (backendUrl && backendUrl !== prevBackendUrlRef.current) {
       researchApi.setBaseUrl(backendUrl);
@@ -222,7 +306,7 @@ export function useResearchStore() {
     prevBackendUrlRef.current = backendUrl;
   }, [backendUrl, ws]);
 
-  // ---- Actions ----
+  // ── Actions ──────────────────────────────────────────────────────────
   const updateApiKey = useCallback((id: string, value: string) => {
     setApiKeys(prev => {
       const next = prev.map(k => k.id === id ? { ...k, value, isSet: value.length > 0 } : k);
@@ -241,21 +325,18 @@ export function useResearchStore() {
     try {
       await api.healthCheck();
       setConnectionStatus("connected");
-      addMessage({ role: "system", content: `🟢 Connected to backend at \`${backendUrl}\`. Ready to generate papers.` });
       toast({ title: "Connected", description: "Successfully connected to backend." });
     } catch (e) {
       setConnectionStatus("error");
       toast({ title: "Connection Failed", description: e instanceof Error ? e.message : "Could not reach backend", variant: "destructive" });
-      addMessage({ role: "system", content: `🔴 Cannot reach backend at \`${backendUrl}\`. Ensure your FastAPI server is running.` });
     }
-  }, [backendUrl, addMessage]);
+  }, [backendUrl]);
 
   const disconnectBackend = useCallback(() => {
     ws.disconnect();
     setConnectionStatus("disconnected");
     setAgents(DEFAULT_AGENTS);
-    addMessage({ role: "system", content: "⚪ Disconnected from backend." });
-  }, [ws, addMessage]);
+  }, [ws]);
 
   const pushApiKeysToBackend = useCallback(async () => {
     if (!researchApi.isConfigured) {
@@ -274,9 +355,7 @@ export function useResearchStore() {
 
   const cancelPaper = useCallback(async () => {
     if (!activePaperId) return;
-    try {
-      await api.cancelPaper(activePaperId);
-    } catch { /* ignore — paper may have already completed */ }
+    try { await api.cancelPaper(activePaperId); } catch { /* ignore */ }
     if (stopStreamRef.current) { stopStreamRef.current(); stopStreamRef.current = null; }
     if (pollIntervalRef.current) { clearInterval(pollIntervalRef.current); pollIntervalRef.current = null; }
     setIsProcessing(false);
@@ -287,17 +366,22 @@ export function useResearchStore() {
     toast({ title: "Cancelled", description: "Paper generation stopped." });
   }, [activePaperId, addMessage]);
 
+  // ── sendMessage — the main paper generation flow ─────────────────────
   const sendMessage = useCallback((content: string, fileIds: string[] = [], graphIds: string[] = []) => {
-    const userMsg: ChatMessage = { id: Date.now().toString(), role: "user", content, timestamp: new Date() };
-    setMessages(prev => [...prev, userMsg]);
+    // FIX 4: Add user message once, never repeat
+    setMessages(prev => [...prev, {
+      id: Date.now().toString(),
+      role: "user" as const,
+      content,
+      timestamp: new Date(),
+    }]);
     setIsProcessing(true);
 
     if (!backendUrl) {
-      // Fallback demo mode
       setTimeout(() => {
         addMessage({
           role: "brain",
-          content: "⚠️ **Backend not configured.** Set your Backend URL in Settings to connect to your Python research pipeline.\n\nCurrently running in **demo mode** — messages are not processed by real agents.",
+          content: "⚠️ **Backend not configured.** Set your Backend URL in Settings.",
           agentSource: "Brain",
         });
         setIsProcessing(false);
@@ -305,7 +389,6 @@ export function useResearchStore() {
       return;
     }
 
-    // Use the REST API to create a paper and stream progress
     api.createPaper({
       topic: content,
       paper_type: "research_paper",
@@ -314,232 +397,138 @@ export function useResearchStore() {
       file_ids: fileIds,
       graph_ids: graphIds,
     }).then(({ paper_id, name: paper_name, estimated_minutes }) => {
-      const hasUploads = fileIds.length > 0 || graphIds.length > 0;
-      addMessage({
-        role: "brain",
-        content: `✅ **Research started!** "${paper_name}"\nEstimated time: ~${estimated_minutes} minutes.${hasUploads ? `\n\n📎 Analyzing ${fileIds.length} PDF${fileIds.length !== 1 ? "s" : ""}${graphIds.length > 0 ? ` + ${graphIds.length} image${graphIds.length !== 1 ? "s" : ""}` : ""} alongside academic databases.` : "\n\nAgents are now working — watch the pipeline update in real time."}`,
-        agentSource: "Brain",
+
+      // FIX 4: Exactly 2 brain messages on start — deduplicated by content prefix
+      setMessages(prev => {
+        const hasStarted = prev.some(m => m.content.includes("Research started"));
+        const hasPipeline = prev.some(m => m.content.includes("Pipeline running"));
+        const toAdd: ChatMessage[] = [];
+        if (!hasStarted) toAdd.push({
+          id: Date.now().toString() + "a",
+          role: "brain" as const,
+          content: `✅ **Research started!** "${paper_name}"\nEstimated time: ~${estimated_minutes} minutes.`,
+          timestamp: new Date(),
+          agentSource: "Brain",
+        });
+        if (!hasPipeline) toAdd.push({
+          id: Date.now().toString() + "b",
+          role: "brain" as const,
+          content: "Pipeline running — see agent cards for live progress",
+          timestamp: new Date(),
+          agentSource: "Brain",
+        });
+        return toAdd.length ? [...prev, ...toAdd] : prev;
       });
 
-      // Immediately show Brain card as pending/queued
+      // FIX 1: Reset ALL agents to idle/0 before starting
+      setAgents(DEFAULT_AGENTS.map(a => ({ ...a, status: "idle" as AgentStatus, progress: 0, lastMessage: undefined })));
+      currentAgentRef.current = "";
+
       setActivePaperId(paper_id);
       localStorage.setItem("active_paper_id", paper_id);
-      lastDbStatusRef.current = "";
-      setActivityLog([]);  // clear log for new paper
-      setAgents(prev => prev.map(a =>
-        a.id === "brain" ? { ...a, status: "pending", lastMessage: "Queued — waiting for worker...", progress: 0 } : a
-      ));
+      setActivityLog([]); // clear log for new paper
+      lastEventCountRef.current = 0; // reset event counter
 
-      // Stream SSE progress updates → update agent cards + post chat messages
-      const lastAgentRef = { current: "" };
-      const stopStream = api.streamPaperStatus(
-        paper_id,
-        (data) => {
-          const agentMap: Record<string, string> = {
-            orchestrator: "brain",
-            researcher: "web-searcher",
-            outline_planner: "rag-retrieval",
-            writer: "writer",
-            graph_placer: "data-scientist",
-            reviewer: "reviewer",
-            humanizer: "pdf-parser",
-          };
-          const agentId = agentMap[data.agent] || data.agent;
-
-          // Mark previous agent complete, new one running
-          setAgents(prev => prev.map(a => {
-            if (a.id === agentId) return { ...a, status: "running", lastMessage: data.message, progress: data.progress };
-            if (a.status === "running" && a.id !== agentId) return { ...a, status: "complete" };
-            return a;
-          }));
-
-          // Log every SSE event
-          pushLog(data.agent, data.message, "event");
-
-          // Post a chat message when a new agent starts (not duplicates)
-          if (data.agent !== lastAgentRef.current) {
-            lastAgentRef.current = data.agent;
-            const agentLabels: Record<string, string> = {
-              orchestrator: "🧠 Brain",
-              researcher: "🔍 Web Searcher",
-              outline_planner: "📋 RAG Retrieval",
-              writer: "✍️ Writer",
-              graph_placer: "📊 Data Scientist",
-              reviewer: "🔬 Reviewer",
-              humanizer: "✨ PDF Parser",
-            };
-            addMessage({
-              role: "system",
-              content: `**${agentLabels[data.agent] ?? data.agent}** — ${data.message}`,
-            });
-          }
-        },
-        (err) => {
-          addMessage({ role: "system", content: `❌ Pipeline error: ${err.message}` });
-          setIsProcessing(false);
-          setAgents(DEFAULT_AGENTS);
-        },
-        (data) => {
-          // Fetch the full paper result and store it
-          api.getPaper(paper_id).then(paper => {
-            setCurrentPaper(paper);
-            addMessage({
-              role: "brain",
-              content: `🎉 **Paper complete!** "${paper.name || paper_name}" — ${paper.word_count?.toLocaleString() ?? data.message.match(/\d+/)?.[0] ?? "?"} words, ${paper.citations?.length ?? 0} citations.\n\n👉 [View your paper](/output/${paper_id})`,
-              agentSource: "Brain",
-            });
-          }).catch(() => {
-            addMessage({
-              role: "brain",
-              content: `🎉 **Paper complete!** ${data.message}\n\n👉 [View your paper](/output/${paper_id})`,
-              agentSource: "Brain",
-            });
-          });
-          setIsProcessing(false);
-          setTimeout(() => setAgents(DEFAULT_AGENTS), 2000);
-        },
-      );
-
-      stopStreamRef.current = stopStream;
-
-      // Poll every 5s — fetch real Redis events + check DB completion
-      const hintCounters: Record<string, number> = {}; // kept for compatibility
-
+      // POLLING: Replace SSE with /events REST polling every 3 seconds.
+      // The /events endpoint reliably returns all Redis events (source: redis confirmed).
+      // SSE was unreliable because it only delivers NEW events — polling gets ALL events.
       const pollInterval = setInterval(async () => {
-        pollIntervalRef.current = pollInterval;
-
-        // Fetch real events from Redis and update agent cards
         try {
           const result = await api.getPaperEvents(paper_id);
+          if (!result || !result.events || result.events.length === 0) return;
+
           const events = result.events;
-          const source = (result as { events: typeof events; source?: string }).source;
 
-          // Use events from any source for agent card updates
-          // Only skip DB synthetic for the log (all same timestamp)
-          if (events.length > 0) {
-            const agentMap: Record<string, string> = {
-              orchestrator: "brain", researcher: "web-searcher",
-              outline_planner: "rag-retrieval", writer: "writer",
-              graph_placer: "data-scientist", reviewer: "reviewer",
-              humanizer: "pdf-parser",
-            };
-            const agentLabels: Record<string, string> = {
-              orchestrator: "Brain", researcher: "Web Searcher",
-              outline_planner: "RAG Retrieval", writer: "Writer",
-              graph_placer: "Data Scientist", reviewer: "Reviewer",
-              humanizer: "PDF Parser",
-            };
+          // Find the last agent_update event to know current state
+          const lastAgentEvent = [...events].reverse().find(e => e.event === "agent_update");
+          if (lastAgentEvent) {
+            const backendAgent = lastAgentEvent.data.agent;
+            const frontendId = AGENT_MAP[backendAgent] || backendAgent;
+            const progress = lastAgentEvent.data.progress;
+            const message = lastAgentEvent.data.message;
 
-            // Update agent cards from latest event per agent
-            const latestPerAgent: Record<string, typeof events[0]> = {};
-            for (const ev of events) {
-              if (ev.event === "agent_update") latestPerAgent[ev.data.agent] = ev;
-            }
-            const sorted = Object.values(latestPerAgent).sort((a, b) => b.data.progress - a.data.progress);
-            const activeAgent = sorted[0];
-            if (activeAgent) {
-              const activeId = agentMap[activeAgent.data.agent] || activeAgent.data.agent;
-              setAgents(prev => prev.map(a => {
-                const agentKey = Object.keys(agentMap).find(k => agentMap[k] === a.id);
-                const ev = agentKey ? latestPerAgent[agentKey] : undefined;
-                if (!ev) return a;
-                const isActive = a.id === activeId;
-                const isDone = ev.data.progress < activeAgent.data.progress;
-                if (isActive) return { ...a, status: "running", lastMessage: ev.data.message, progress: ev.data.progress };
-                if (isDone) return { ...a, status: "complete", lastMessage: ev.data.message, progress: ev.data.progress };
-                return a;
-              }));
-            }
+            console.log(`>> Poll fired. Events: ${events.length}, lastAgent: ${backendAgent}, frontendId: ${frontendId}`);
 
-            // Add new events to log — for Redis source show all unique events,
-            // for DB synthetic only show agent transitions (not sub-steps)
-            if (source === "redis") {
-              setActivityLog(prev => {
-                const existingCount = prev.filter(e => e.type === "event").length;
-                const allUpdateEvents = events.filter(e => e.event === "agent_update");
-                const newEvents = allUpdateEvents.slice(existingCount);
-                if (newEvents.length === 0) return prev;
-                const now = new Date();
-                const entries = newEvents.map((e, i) => {
-                  const t = new Date(now.getTime() - (newEvents.length - 1 - i) * 1000);
-                  return {
-                    time: t.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }),
-                    agent: e.data.agent,
-                    msg: `${agentLabels[e.data.agent] ?? e.data.agent} — ${e.data.message}`,
-                    type: "event" as const,
-                  };
-                });
-                return [...prev.slice(-(50 - entries.length)), ...entries];
+            // Update agent cards based on FRONTEND_SEQUENCE position
+            const currentIdx = FRONTEND_SEQUENCE.indexOf(frontendId);
+            setAgents(prev => prev.map(card => {
+              const cardIdx = FRONTEND_SEQUENCE.indexOf(card.id);
+              if (cardIdx < 0) return card;
+              if (cardIdx < currentIdx) {
+                return { ...card, status: "complete" as AgentStatus, progress: 100 };
+              } else if (card.id === frontendId) {
+                return { ...card, status: "running" as AgentStatus, progress, lastMessage: message };
+              } else {
+                return { ...card, status: "idle" as AgentStatus, progress: 0, lastMessage: undefined };
+              }
+            }));
+
+            // Update activity log with only NEW events since last poll
+            const newEventCount = events.length;
+            if (newEventCount > lastEventCountRef.current) {
+              const newEvents = events.slice(lastEventCountRef.current);
+              newEvents.forEach(e => {
+                if (e.event === "agent_update") {
+                  appendLog(e.data.agent, `${AGENT_DISPLAY[e.data.agent] ?? e.data.agent} — ${e.data.message}`, "event");
+                }
               });
+              lastEventCountRef.current = newEventCount;
             }
           }
-        } catch { /* ignore */ }
 
-        // Check DB status
-        try {
-          const paper = await api.getPaper(paper_id);
-
-          if (paper.status === "queued") {
-            if (lastDbStatusRef.current !== "queued") {
-              lastDbStatusRef.current = "queued";
-              pushLog("brain", "Queued — waiting for worker...", "hint");
-            }
-            setAgents(prev => {
-              const anyActive = prev.some(a => a.status === "running" || a.status === "complete");
-              if (anyActive) return prev;
-              return prev.map(a => a.id === "brain"
-                ? { ...a, status: "pending", lastMessage: "Queued — waiting for worker...", progress: 2 }
-                : a);
-            });
-          } else if (paper.status === "running") {
-            if (lastDbStatusRef.current !== "running") {
-              lastDbStatusRef.current = "running";
-              pushLog("brain", "Worker picked up task — pipeline starting...", "event");
-            }
-            setAgents(prev => {
-              const anyRunning = prev.some(a => a.status === "running");
-              if (anyRunning) return prev;
-              return prev.map(a => a.id === "brain"
-                ? { ...a, status: "running", lastMessage: "Pipeline starting...", progress: 5 }
-                : a);
-            });
-          } else if (paper.status === "complete") {
+          // Check if complete
+          const completeEvent = events.find(e => e.event === "complete");
+          if (completeEvent) {
             clearInterval(pollInterval);
-            stopStream();
+            pollIntervalRef.current = null;
+            // Mark all cards that ran as complete
+            setAgents(prev => prev.map(c => {
+              const idx = FRONTEND_SEQUENCE.indexOf(c.id);
+              return idx >= 0 ? { ...c, status: "complete" as AgentStatus, progress: 100 } : c;
+            }));
+            appendLog("humanizer", `Paper complete — ${completeEvent.data.message}`, "complete");
+            const paper = await api.getPaper(paper_id);
             setCurrentPaper(paper);
             setIsProcessing(false);
             setActivePaperId(null);
             localStorage.removeItem("active_paper_id");
-            pushLog("brain", `Paper complete — ${paper.word_count?.toLocaleString()} words`, "complete");
-            setTimeout(() => setAgents(DEFAULT_AGENTS), 2000);
             setMessages(prev => {
-              const alreadyComplete = prev.some(m => m.content.includes("Paper complete"));
-              if (alreadyComplete) return prev;
+              if (prev.some(m => m.content.includes("Paper complete"))) return prev;
               return [...prev, {
                 id: Date.now().toString(),
                 role: "brain" as const,
-                content: `🎉 **Paper complete!** "${paper.name || paper_name}" — ${paper.word_count?.toLocaleString() ?? "?"} words, ${paper.citations?.length ?? 0} citations.\n\n👉 [View your paper](/output/${paper_id})`,
+                content: `🎉 **Paper complete!** "${paper.name || paper_name}" — ${paper.word_count?.toLocaleString() ?? "?"} words generated.\n\n👉 [View your paper](/output/${paper_id})`,
                 timestamp: new Date(),
                 agentSource: "Brain",
               }];
             });
-          } else if (paper.status === "failed") {
+            setTimeout(() => setAgents(DEFAULT_AGENTS), 3000);
+            return;
+          }
+
+          // Check if failed
+          const paperStatus = await api.getPaper(paper_id);
+          if (paperStatus.status === "failed") {
             clearInterval(pollInterval);
-            stopStream();
+            pollIntervalRef.current = null;
+            setIsProcessing(false);
             setActivePaperId(null);
             localStorage.removeItem("active_paper_id");
-            pushLog("brain", "Pipeline failed", "error");
-            addMessage({ role: "system", content: `❌ Pipeline failed. Please try again.` });
-            setIsProcessing(false);
             setAgents(DEFAULT_AGENTS);
+            addMessage({ role: "system", content: `❌ Pipeline failed. Please try again.` });
           }
-        } catch { /* ignore poll errors */ }
-      }, 5_000);
+        } catch (err) {
+          console.error(">> Poll error:", err);
+        }
+      }, 3000);
+
+      pollIntervalRef.current = pollInterval;
+
     }).catch(e => {
       addMessage({ role: "system", content: `❌ Failed to start research: ${e instanceof Error ? e.message : "Unknown error"}` });
       setIsProcessing(false);
     });
-  }, [backendUrl, addMessage]);
+  }, [backendUrl, addMessage, appendLog]);
 
   return {
     agents,

@@ -1,4 +1,5 @@
 import uuid
+import json
 from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse, Response
@@ -171,17 +172,24 @@ async def get_paper_events(
 
     # Try Redis first
     events = []
+    redis_error = None
     try:
         import redis as _redis
         r = _redis.from_url(cfg.REDIS_URL)
         raw = r.lrange(f"paper:{paper_id}:events", 0, -1)
         r.close()
         events = [json.loads(item) for item in raw if item]
-    except Exception:
-        pass
+    except Exception as e:
+        redis_error = str(e)
+        import logging
+        logging.getLogger("uvicorn").warning(f"Redis events fetch failed for {paper_id}: {e}")
 
     if events:
         return {"events": events, "source": "redis"}
+
+    if redis_error:
+        import logging
+        logging.getLogger("uvicorn").warning(f"Falling back to db_synthetic. Redis error: {redis_error}")
 
     # Redis empty or expired — build synthetic events from DB status
     result = await db.execute(select(Paper).where(Paper.id == paper_id))

@@ -105,15 +105,20 @@ async def run_researcher(state: PaperState) -> dict:
         all_sources = []
         for r in results:
             if isinstance(r, list):
-                # Filter out any entries with missing title
-                all_sources.extend(s for s in r if s and s.get("title"))
+                # Filter out any entries with missing title or None
+                all_sources.extend(s for s in r if s is not None and isinstance(s, dict) and s.get("title"))
 
         # Deduplicate and keep top 10
         unique_sources = _deduplicate(all_sources)[:10]
         _pub(state["paper_id"], f"Found {len(unique_sources)} unique sources — enriching DOIs...", 22)
 
         # Enrich any citations missing DOIs via CrossRef title lookup
-        unique_sources = await enrich_dois(unique_sources)
+        try:
+            unique_sources = await enrich_dois(unique_sources)
+        except Exception as enrich_err:
+            logger.warning("enrich_dois_failed", error=str(enrich_err)[:80])
+        # Filter out any None that may have slipped through
+        unique_sources = [s for s in unique_sources if s is not None and isinstance(s, dict)]
         _pub(state["paper_id"], f"DOI enrichment complete — {sum(1 for s in unique_sources if s.get('doi'))} of {len(unique_sources)} have DOIs", 23)
 
         errors = list(state.get("errors", []))
@@ -165,4 +170,10 @@ async def run_researcher(state: PaperState) -> dict:
         logger.error("agent_failed", agent="researcher", error=str(e))
         errors = list(state.get("errors", []))
         errors.append(f"researcher: {str(e)}")
-        return {"errors": errors, "agent_status": "researcher_error"}
+        # Return empty but valid state so pipeline can continue
+        return {
+            "errors": errors,
+            "agent_status": "researcher_error",
+            "research_findings": {"sources": [], "summary": f"Research on {state.get('topic', '')} — sources unavailable due to API error."},
+            "citations": [],
+        }
