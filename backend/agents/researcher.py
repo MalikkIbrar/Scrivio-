@@ -35,6 +35,8 @@ async def _llm_invoke_with_fallback(groq_llm, messages: list, paper_id: str, tas
         return resp.content
     except Exception as e:
         err = str(e)
+        from backend.services.panel import note_rate_limit
+        note_rate_limit("Groq", e)
         if "401" in err or "429" in err or "expired" in err.lower() or "invalid" in err.lower() or "TPD" in err:
             logger.warning("researcher_groq_failed_switching_to_deepseek", task=task, paper_id=paper_id, error=err[:80])
             ds = AsyncOpenAI(api_key=settings.DEEPSEEK_API_KEY, base_url="https://api.deepseek.com/v1")

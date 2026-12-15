@@ -86,6 +86,8 @@ Research summary: {state.get('research_findings', {}).get('summary', '')[:500]}"
             outline = json.loads(content.strip())
         except Exception as groq_err:
             err_str = str(groq_err)
+            from backend.services.panel import note_rate_limit
+            note_rate_limit("Groq", groq_err)
             if "401" in err_str or "429" in err_str or "expired" in err_str.lower() or "invalid" in err_str.lower():
                 logger.warning("outline_planner_groq_failed_switching_to_deepseek", error=err_str[:80])
                 outline = await _plan_with_deepseek(system_prompt, user_msg)
