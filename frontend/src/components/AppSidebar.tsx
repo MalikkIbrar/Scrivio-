@@ -3,7 +3,7 @@ import { NavLink, useLocation } from "react-router-dom";
 import { motion, AnimatePresence } from "framer-motion";
 import { 
   Brain, MessageSquare, Settings, LayoutDashboard, FileText, 
-  ChevronLeft, ChevronRight, BookOpen, Clock, Menu, X 
+  ChevronLeft, ChevronRight, BookOpen, Clock, Menu, X, Activity 
 } from "lucide-react";
 import { storage } from "@/lib/storage";
 import { useIsMobile } from "@/hooks/use-mobile";
@@ -13,6 +13,7 @@ const NAV_ITEMS = [
   { path: "/chat", icon: MessageSquare, label: "Brain Chat", shortcut: "C" },
   { path: "/papers", icon: BookOpen, label: "My Library", shortcut: "P" },
   { path: "/history", icon: Clock, label: "History", shortcut: "H" },
+  { path: "/panel", icon: Activity, label: "Panel", shortcut: "O" },
   { path: "/settings", icon: Settings, label: "Settings", shortcut: "S" },
   { path: "/docs", icon: FileText, label: "Architecture", shortcut: "A" },
 ];
