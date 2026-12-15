@@ -1,5 +1,6 @@
 import asyncio
 import json
+import time
 from datetime import datetime
 from backend.tasks.celery_app import celery_app
 from backend.config import settings
@@ -37,6 +38,11 @@ def _publish(paper_id: str, event: str, agent: str, progress: int, message: str 
     })
     r.rpush(f"paper:{paper_id}:events", payload)
     r.expire(f"paper:{paper_id}:events", 3600)
+    try:  # every agent update is proof of progress for the Panel's stuck detection
+        from backend.services import panel
+        panel.get_store().progress(panel.worker_identity())
+    except Exception:  # noqa: BLE001
+        pass
 
 
 async def _run_pipeline(paper_id: str, initial_state_dict: dict, publish_fn) -> dict:
@@ -64,6 +70,14 @@ def generate_paper_task(self, paper_id: str, initial_state_dict: dict):
     from sqlalchemy import create_engine
     from sqlalchemy.orm import sessionmaker
     from backend.models.db_models import Paper, User
+
+    from backend.services import panel
+    store, wid = panel.get_store(), panel.worker_identity()
+    # Lease the job. A duplicate delivery (redelivered message, reaper re-send) for a job another worker
+    # holds or has finished is dropped here: a paper never runs on two workers at once.
+    if not store.claim(paper_id, wid, title=initial_state_dict.get("topic", paper_id)):
+        logger.info("duplicate_delivery_dropped", paper_id=paper_id)
+        return
 
     # Publish start
     _publish(paper_id, "agent_update", "orchestrator", 5, "Starting pipeline...")
@@ -128,10 +142,21 @@ def generate_paper_task(self, paper_id: str, initial_state_dict: dict):
                 paper.revision_count = final_state.get("revision_count", 0)
                 db.commit()
 
+        store.complete(paper_id, wid, f"Paper complete — {word_count} words")
         _publish(paper_id, "complete", "humanizer", 100, f"Paper complete — {word_count} words")
         logger.info("paper_complete", paper_id=paper_id, word_count=word_count)
 
     except Exception as e:
+        if panel.looks_rate_limited(e):
+            # 429 / quota from Groq or DeepSeek is not a failure: keep the credit, put the job back,
+            # and retry when the provider's window reopens.
+            reset_at = panel.reset_time_for(e)
+            if store.release_rate_limited(paper_id, wid, reset_at):
+                _publish(paper_id, "agent_update", "pipeline", 0, "Rate limited by the model API - will retry automatically")
+                from backend.tasks.panel_worker import resend
+                resend(store.get_job(paper_id), countdown=max(1.0, reset_at - time.time()))
+                return
+        store.fail(paper_id, wid, str(e))
         logger.error("paper_task_failed", paper_id=paper_id, error=str(e))
         _publish(paper_id, "error", "pipeline", 0, f"Pipeline failed: {str(e)}")
 

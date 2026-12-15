@@ -17,6 +17,7 @@ const DocsPage = lazy(() => import("@/pages/DocsPage"));
 const PapersPage = lazy(() => import("@/pages/PapersPage"));
 const HistoryPage = lazy(() => import("@/pages/HistoryPage"));
 const OutputPage = lazy(() => import("@/pages/OutputPage"));
+const PanelPage = lazy(() => import("@/pages/PanelPage"));
 const NotFound = lazy(() => import("@/pages/NotFound"));
 
 const queryClient = new QueryClient({
@@ -60,6 +61,7 @@ function AppLayout() {
             <Route path="/papers" element={<PapersPage />} />
             <Route path="/history" element={<HistoryPage />} />
             <Route path="/output/:sessionId?" element={<OutputPage />} />
+            <Route path="/panel" element={<PanelPage />} />
             <Route path="/settings" element={<SettingsPage />} />
             <Route path="/docs" element={<DocsPage />} />
             <Route path="*" element={<NotFound />} />

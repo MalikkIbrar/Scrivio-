@@ -120,6 +120,11 @@ async def create_paper(
     )
 
     # Dispatch Celery task
+    from backend.services import panel
+    try:
+        panel.get_store().enqueue(paper_id, req.topic[:80], "tasks.generate_paper", [paper_id, dict(state)])
+    except Exception:  # noqa: BLE001 - Panel bookkeeping must never block paper creation
+        pass
     generate_paper_task.delay(paper_id, dict(state))
 
     estimated = {"quick_draft": 3, "standard": 8, "publication_ready": 15}.get(req.quality_level, 8)
