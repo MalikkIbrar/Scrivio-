@@ -185,3 +185,27 @@ sqlite3 data/researchpilot.db "UPDATE users SET credits_remaining = 10"
 ## License
 
 MIT
+
+---
+
+## Operations Panel (`/panel`) and worker supervision
+
+One page showing a live **workers grid** (state badge, current job, heartbeat age, rate-limit countdown), a **jobs board**
+(waiting / in progress / done / failed) and a **live feed**. Data arrives over SSE (`GET /api/panel/stream`), never by polling.
+Backends are configurable on the page (stored in the browser) or via `VITE_API_URL` / `VITE_FOREMAN_URL` / `VITE_PANEL_SOURCES`,
+so **one Panel shows Scrivio and Foreman** - both expose the same contract: `GET /api/panel/status` and `GET /api/panel/stream`
+returning `{workers, jobs, events}`.
+
+How it stays honest and unattended:
+- Celery workers beat a heartbeat into Redis (`backend/tasks/panel_worker.py`). No heartbeat for `PANEL_DEAD_AFTER_S` => the worker is shown **stopped**.
+- A paper job is a **lease**: the Celery task claims it atomically; a duplicate delivery of a job someone else holds is dropped.
+- The API-side reaper (`backend/services/panel_reaper.py`) returns a dead worker's job to **waiting** (attempts+1) and re-sends it; after 3 attempts the paper is failed and the credit refunded.
+- Celery: `acks_late`, `reject_on_worker_lost`, soft/hard time limits and a broker visibility timeout above them are the safety net if the API is down.
+- A 429/quota from Groq or DeepSeek marks the worker **rate_limited** with a reset time; the job is retried at the reset and no attempt is burned.
+
+```bash
+docker run -d --rm -p 6390:6379 redis:7-alpine
+REDIS_URL=redis://127.0.0.1:6390/0 python scripts/panel_acceptance_demo.py   # kill -9 a worker -> stopped <10 s -> job re-queued -> other worker finishes it
+python -m pytest backend/tests/test_panel.py                                   # re-queue after worker death, no double claim, rate limit (fakeredis)
+cd frontend && npx playwright test e2e/panel.spec.ts                           # Panel UI
+```
