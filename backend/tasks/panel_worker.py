@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import socket
 import threading
 import time
 
@@ -18,7 +19,8 @@ _stop = threading.Event()
 @worker_init.connect
 def _set_identity(**_):
     # Runs before the pool forks, so every child process shares this id.
-    os.environ.setdefault("PANEL_WORKER_ID", f"{os.environ.get('PANEL_WORKER_NAME', 'worker')}-{os.getpid()}")
+    # hostname makes the id unique across containers (every container's Celery main process can be pid 1)
+    os.environ.setdefault("PANEL_WORKER_ID", f"{os.environ.get('PANEL_WORKER_NAME', 'worker')}-{socket.gethostname()[:12]}-{os.getpid()}")
 
 
 @worker_ready.connect
